@@ -15,7 +15,7 @@
 # guards/tests/dockerfile-go-drift.sh fails CI if the two lists differ.
 # When gitleaks publishes a release that already carries these fixes, drop
 # the `go get` line (and the bumps) and go back to the tag alone.
-FROM golang:1.26-bookworm@sha256:fe3da92a5cb2881e4aa75e625cb0b7c50571632fb4cf340cbe53e6ccdcffdd51 AS gitleaks
+FROM golang:1.26-bookworm@sha256:ea47ee45f1284d60f9cc09cb2c3bb4f508c256b640bd8bb30342ff13d1adcb52 AS gitleaks
 ARG GITLEAKS_VERSION=v8.30.1
 # The commit the release tag points at (checked 2026-10-21). A tag can be moved; a commit cannot.
 ARG GITLEAKS_COMMIT=83d9cd684c87d95d656c1458ef04895a7f1cbd8e
@@ -31,7 +31,7 @@ RUN go get github.com/klauspost/compress@v1.18.7 golang.org/x/crypto@v0.56.0 gol
 
 FROM python:3.12-slim@sha256:cb33f7f771ecec2ef1225cf39b159591a040391bd73e4c01f00fdfc4c47611d2
 COPY --from=gitleaks /usr/bin/gitleaks /usr/bin/gitleaks
-RUN apt-get update && apt-get install -y --no-install-recommends jq bash \
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends jq bash \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
