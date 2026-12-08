@@ -33,12 +33,10 @@ step() { # step LABEL CMD...
   fi
 }
 
-SUITES=(credfile-guard publish-guard fast-secret-scan combined-hook mcp-output-guard scan-redaction scan-sh-drift dockerfile-go-drift deny-messages
+SUITES=(credfile-guard publish-guard secret-scan-lib no-service combined-hook mcp-output-guard scan-redaction scan-sh-drift dockerfile-go-drift deny-messages
         sendmessage-guard userpromptsubmit-guard guards-selfheal gitleaks-install
         cred-use-registry credfile-battery
         credclass-lib credfile-diff deadline-fallback realpath-lib outbound-guard scan-bash-compat docs-consistency glob-order build-pins guards-switch workflow-timeouts hook-deadlines-bounded approvals-report tag-version-check)
-# The degraded-service suites (own line: this list is appended to by every change).
-SUITES+=(degrade-lib degrade-note degrade-breaker)
 
 # The MCP server test is Python and needs `mcp>=2` and `httpx`. Point
 # GUARDS_TEST_PYTHON at an interpreter that has them (CI installs them with
@@ -84,7 +82,7 @@ echo "without jq"
 step "no-jq" bash guards/tests/no-jq.test.sh
 step "outbound-parse" bash guards/tests/outbound-parse.test.sh
 
-echo "MCP server (HTTP client stubbed)"
+echo "MCP server"
 step "mcp-server" "$PY" guards/tests/mcp-server.test.py
 # The agent tools run the real publish-guard and scan.sh: once as CI sees it (no gitleaks), once with.
 step "mcp-tools" env "PATH=$SHADOW" "$PY" -W ignore guards/tests/mcp-tools.test.py

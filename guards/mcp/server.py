@@ -1,43 +1,27 @@
 #!/usr/bin/env -S uv run --script
 # /// script
 # requires-python = ">=3.10"
-# dependencies = ["mcp>=2", "httpx"]
+# dependencies = ["mcp>=2"]
 # ///
 """
-guards/mcp/server.py — MCP front-end for explicit tool-call access to
-the unified guards backend (secret-guard + pii-guard + injection-guard
-in one image, one process — see gramatr/guards-unified).
+guards/mcp/server.py — MCP front-end for the guards: an on-demand secret scan,
+the guides, and the tools that let a coding agent work WITH the guards.
 
-ONE tool, not three. Earlier versions of this file exposed
-scan_secrets/scan_pii/classify_injection as three separate tools
-against three separate daemons. That made sense when they WERE three
-separate daemons on three separate ports; it stopped making sense once
-the backend became one unified /v1/scan endpoint that already runs all
-three detectors on every call and returns all three results in one
-response. Splitting a single-request, single-response backend into
-three client-side tool calls only adds round trips for no benefit — the
-caller always wanted all three checked anyway (see
-RESEARCH-SPIKE-classification.md and this repo's own README: secrets,
-PII, and injection are three independent axes that don't gate each
-other, which is exactly why there's no reason to call them separately).
+The `scan` tool runs the bundled scanner (vendor/secret-guard-core/scan.sh, with
+the gitleaks that bin/guards-selfheal.sh installs) on this machine. No service,
+no network. It checks for secrets only: there is no PII or prompt-injection
+check in this plugin.
 
-Fulfills injection-guard's own README roadmap item: "MCP server
-front-end for explicit tool-call access (vs. automatic hook-based
-gating only)."
+Fail-explicit, not fail-open: unlike the hooks (which pass tool output through
+unchanged if the scanner cannot run, so a session never silently stalls), this
+tool returns an explicit {"error": ...} rather than a false "clean" result,
+because a caller that explicitly asked for a scan deserves to know it didn't
+happen rather than assume it passed.
 
-No new detection logic — this is a protocol adapter only. Fail-explicit,
-not fail-open: unlike the hooks (which pass tool output through
-unchanged if the backend is unreachable, so a session never silently
-stalls), this tool returns an explicit {"error": ...} rather than a
-false "clean" result, because a caller that explicitly asked for a scan
-deserves to know it didn't happen rather than assume it passed.
-
-Trusting this: the HOOKS (not this tool) are what actually protect a
-session's tool output and agent-to-agent messages automatically; this
-MCP tool is the explicit, on-demand path. For what the hooks guarantee,
-what they don't, and a live-verified test of each (both with the
-backend up and deliberately killed) — see this repo's README,
-"Verified live: secret redaction across every surface."
+Trusting this: the HOOKS (not this tool) are what actually protect a session's
+tool output and agent-to-agent messages automatically; this MCP tool is the
+explicit, on-demand path. For what the hooks guarantee and what they don't, see
+this repo's README.
 
 Besides `scan`, the server carries the knowledge a coding agent needs to work
 with the guards without help: its `instructions` (they land in the agent's
@@ -55,7 +39,6 @@ import sys
 import tempfile
 from pathlib import Path
 
-import httpx
 from mcp.server.mcpserver import MCPServer
 
 INSTRUCTIONS = """\
@@ -74,90 +57,57 @@ mcp = MCPServer("guards", instructions=INSTRUCTIONS)
 
 # Tools and prompts that help an agent work with the guards (check before publishing,
 # explain a block, mark fake fixtures); see guards_tools.py. None of them weakens a guard.
-def _register_agent_tools() -> None:
-    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-    import guards_tools
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import guards_tools
 
-    guards_tools.register(mcp)
-
-
-_register_agent_tools()
-
-GUARDS_ENDPOINT = os.environ.get("GUARDS_ENDPOINT", "http://127.0.0.1:8700")
-
-
-SCAN_TIMEOUT = 15.0
-
-
-def _http_error(resp: "httpx.Response") -> str:
-    """Describe a non-2xx answer from the backend, with its real status."""
-    try:
-        detail = resp.json().get("detail")
-    except (ValueError, AttributeError):
-        detail = None
-    if resp.status_code == 413 and isinstance(detail, dict):
-        return (
-            f"guards backend refused the text: HTTP 413, {detail.get('bytes')} bytes is over the "
-            f"{detail.get('limit_bytes')}-byte limit (server setting {detail.get('setting')}). "
-            "Send a shorter text; nothing was scanned."
-        )
-    body = resp.text[:200].strip()
-    return (
-        f"guards backend at {GUARDS_ENDPOINT} answered HTTP {resp.status_code}, nothing was scanned"
-        + (f": {body}" if body else "")
-    )
+guards_tools.register(mcp)
 
 
 @mcp.tool()
 def scan(text: str) -> dict:
-    """Scan text for leaked secrets, PII, and prompt-injection/jailbreak attempts — one call, all three checked.
+    """Scan text for leaked secrets with the scanner bundled in this plugin (on this machine; nothing is sent anywhere).
 
     Returns, on success:
     {
       "findings": [
-        {"type": "secret",    "verdict": "found"|"clean"|"error", "reason_code": [...] | null, "detail": {...}},
-        {"type": "pii",       "verdict": "found"|"clean"|"error", "reason_code": [...] | null, "detail": {...}},
-        {"type": "injection", "verdict": "malicious"|"clean"|"error", "reason_code": [...] | null, "detail": {...}}
+        {"type": "secret", "verdict": "found"|"clean", "reason_code": ["SECRET_<RULE>", ...] | null,
+         "detail": {"redacted_text": "..."}}   # detail is {} when clean
       ],
-      "redacted_text": "..."  # secrets then PII redacted in sequence; injection never alters text, flag only
+      "redacted_text": "..."  # the text with every secret replaced by a marker
     }
-    Or {"error": str} if the backend is unreachable, answers with a non-2xx
-    status (e.g. 413 for text over its size limit) or returns something that
-    is not a scan result — callers must not treat an error as "clean."
+    Or {"error": str} if the scanner could not run, timed out, or the text is
+    over the size limit (512 KB) — callers must not treat an error as "clean."
 
-    SCOPE, stated plainly because this is what the underlying tools
-    themselves document: the injection finding is jailbreak/override
-    detection ONLY — measured recall on indirect injection (malicious
-    instructions embedded in data with no override language) is 6% on
-    real tool-output attacks (InjecAgent, n=200). A "clean" injection
-    verdict is not a safety guarantee for content an agent is about to
-    act on. The pii finding covers Presidio's configured entity set
-    only, not all PII.
+    SCOPE: secrets only. This plugin has no PII or prompt-injection check, so
+    a "clean" answer says nothing about either. Without gitleaks installed only
+    the built-in private-key and key-name passes run; vendor token formats are
+    not checked (guards_status says whether gitleaks is present).
     """
-    try:
-        resp = httpx.post(
-            f"{GUARDS_ENDPOINT}/v1/scan", json={"text": text}, timeout=SCAN_TIMEOUT
-        )
-    except httpx.TimeoutException as e:
+    if len(text.encode("utf-8", "replace")) > guards_tools.MAX_TEXT:
         return {
-            "error": f"guards backend unreachable at {GUARDS_ENDPOINT}: timed out after {SCAN_TIMEOUT:g}s ({e})"
+            "error": f"text is over the {guards_tools.MAX_TEXT}-byte limit; nothing was scanned. Send a shorter text."
         }
-    except (httpx.HTTPError, httpx.InvalidURL, OSError) as e:
-        return {"error": f"guards backend unreachable at {GUARDS_ENDPOINT}: {e}"}
-
-    if not 200 <= resp.status_code < 300:
-        return {"error": _http_error(resp)}
-    try:
-        result = resp.json()
-        findings = result["findings"]
-    except (ValueError, KeyError, TypeError):
-        findings = None
-    if not isinstance(findings, list):
-        # A 2xx whose body is not a scan result must not read as "clean".
+    result = guards_tools._scan(text)
+    if not result["ok"]:
         return {
-            "error": f"guards backend at {GUARDS_ENDPOINT} answered HTTP {resp.status_code} without scan findings"
+            "error": "the local scanner could not run or timed out; nothing was scanned"
         }
-    return result
+    redacted = result["redacted"]
+    if redacted.rstrip("\n") == text.rstrip("\n"):
+        finding = {
+            "type": "secret",
+            "verdict": "clean",
+            "reason_code": None,
+            "detail": {},
+        }
+    else:
+        finding = {
+            "type": "secret",
+            "verdict": "found",
+            "reason_code": [f"SECRET_{r.upper()}" for r in result["rules"]] or None,
+            "detail": {"redacted_text": redacted},
+        }
+    return {"findings": [finding], "redacted_text": redacted}
 
 
 # --- Guides: the same knowledge as docs/HOOKS.md and the hook scripts, in the
@@ -209,9 +159,9 @@ GUIDE_HOOKS = """\
 
 | Hook | When | What it does | If it cannot run |
 |---|---|---|---|
-| combined-hook | after every Bash call | redacts secrets in stdout and stderr, adds notes for PII and likely injection (first 2 KB only) | passes the output through (open) after a local fallback |
+| combined-hook | after every Bash call | redacts secrets in stdout and stderr | open if the scanner is missing; withholds the output if the scan runs out of time |
 | mcp-output-guard | after MCP tool calls | redacts secrets in text results of recognised shapes | open; a text block over 512 KB is skipped |
-| sendmessage-guard | before SendMessage | redacts secrets in message, summary, content | degrades to a local secret scan |
+| sendmessage-guard | before SendMessage | redacts secrets in message, summary, content | open if the scanner is missing; denies if the scan runs out of time |
 | credfile-guard | before Read, Grep, Bash | denies reads of SSH keys, cloud credentials, key stores and any file that holds a private-key header; asks about .env, kubeconfig, .npmrc, terraform state where a person can answer, denies otherwise | denies if it cannot finish |
 | publish-guard | before gh publishes, gh api bodies, git commit, GitHub MCP writes | denies (or asks) when the text looks like it holds a credential, and says where | closed: denies |
 | outbound-guard | before Bash commands that run curl, wget, HTTPie, nc, scp, rsync, sftp or ssh | denies (or asks) when a credential file, the whole environment or a literal credential would be sent to a remote host, and says how to do it safely | closed for a command that names a client: denies |
@@ -225,7 +175,7 @@ The outbound guard blocks a curl, wget, HTTPie, nc, scp or rsync command that wo
 4. A body from a file or standard input: curl -d @payload.json or curl -d @-.
 A variable reference (-H "X-Api-Key: $KEY") keeps the value out of the command text but not out of the process list (ps shows it to other users). Avoid curl -v, wget -d and http --verbose when a header carries a credential, because they print it back. A path named through a variable (-d @$F) is allowed with a note because the guard cannot see it. Ask-class files (.env, kubeconfig) and ambiguous literals ask a person in default, acceptEdits and plan modes and are denied otherwise.
 
-Secrets are redacted by the service (guards-unified) or, if it is down, by a local copy of the same scanner, so protection does not depend on the service. PII and injection are best-effort notes, not blocks. The guards run in the session's environment: a variable set inline on a command does not reach them. The credential-file guard has no per-call bypass by design; GUARDS_ALLOW_CRED_READ=1 in the environment Claude Code started from turns it off for the session, and that is the user's decision.
+Every check runs the scanner bundled with the plugin, on this machine; there is no service and no PII or injection check. The guards run in the session's environment: a variable set inline on a command does not reach them. The credential-file guard has no per-call bypass by design; GUARDS_ALLOW_CRED_READ=1 in the environment Claude Code started from turns it off for the session, and that is the user's decision.
 """
 
 GUIDE_DIAGNOSING = """\
@@ -238,7 +188,7 @@ A publish-guard block has three parts: the detector rule(s), a "Where" list, and
 3. Decide: is it a real credential (remove it and describe the shape), a key NAME that only names an identifier (rename or report it), or a deliberately fake fixture line in a git commit (add the marker on the same line)? See guards://guide/false-positives for what the marker covers.
 4. After changing the text, run check_before_publish on it. It runs the same hook offline and returns the same located explanation, never the value.
 5. "the local secret scan did not finish in time": the input was too large or too match-heavy to scan within the limit (long lines and long unbroken runs are not the problem any more; thousands of matches in one text are). Split the text, or commit a large generated file separately.
-6. "no secret scanner could run": the service is unreachable and the local scanner is missing. Tell the user; do not work around it.
+6. "no secret scanner could run": the local scanner is missing or failed. Tell the user; do not work around it.
 7. "Where: the scanner could not point to a line": a rule matched without changing the text. Report it to the user with the rule name.
 
 If the block names a line you did not write, it may come from a file the command names (--body-file, -F, cat), from the staged diff of another repository (check the directory the commit runs in) or from the unstaged state a `git commit -a` would take.

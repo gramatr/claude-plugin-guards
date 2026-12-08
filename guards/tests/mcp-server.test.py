@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """guards/tests/mcp-server.test.py — the plugin's MCP `scan` tool (mcp/server.py).
 
-The HTTP client is stubbed, so no service is needed. Every outcome that is not
+The tool runs the bundled scanner locally; no service. Every outcome that is not
 a real scan result must come back as {"error": ...} and never as something that
-looks clean. All values are fabricated.
+looks clean. All values are fabricated at run time.
 
   python3 guards/tests/mcp-server.test.py
   MCP_SERVER_PATH=/path/to/other/server.py python3 ...   # negative control
 
-Needs `mcp>=2` and `httpx` (CI installs them). Where they are missing, a local
+Needs `mcp>=2` (CI installs it). Where they are missing, a local
 run prints a skip; with CI=true it fails instead.
 """
 
@@ -26,54 +26,24 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PATH = os.environ.get("MCP_SERVER_PATH") or os.path.join(HERE, "..", "mcp", "server.py")
 
 try:
-    import httpx
-
     spec = importlib.util.spec_from_file_location("guards_mcp_server", PATH)
     server = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(server)
 except ImportError as exc:
     if os.environ.get("CI"):
         sys.exit(f"FAIL: cannot import the MCP server's dependencies in CI: {exc}")
-    print(f"skip: {exc} (needs mcp>=2 and httpx)")
+    print(f"skip: {exc} (needs mcp>=2)")
     sys.exit(0)
 
-REQUEST = httpx.Request("POST", "http://stub.invalid/v1/scan")
-CLEAN = {
-    "findings": [
-        {"type": "secret", "verdict": "clean", "reason_code": None, "detail": {}},
-        {"type": "pii", "verdict": "clean", "reason_code": None, "detail": {}},
-        {"type": "injection", "verdict": "clean", "reason_code": None, "detail": {}},
-    ],
-    "redacted_text": "hello",
-}
+VAL = "Tq7vN2xLm9Kd4RzP8wYb"  # fabricated here, never a real credential
 
 
 def run(coro):
     return asyncio.run(coro)
 
 
-def reply(status, body=None, text=None):
-    if text is not None:
-        return httpx.Response(status, text=text, request=REQUEST)
-    return httpx.Response(status, json=body, request=REQUEST)
-
-
 class ScanTool(unittest.TestCase):
-    def call(self, outcome, text="hello"):
-        """Run scan() with httpx.post stubbed to return or raise `outcome`."""
-        seen = {}
-
-        def fake_post(url, json=None, timeout=None):
-            seen.update(url=url, json=json, timeout=timeout)
-            if isinstance(outcome, Exception):
-                raise outcome
-            return outcome
-
-        real, httpx.post = httpx.post, fake_post
-        try:
-            return server.scan(text), seen
-        finally:
-            httpx.post = real
+    """scan() runs the bundled scanner locally: secrets only, and never a false clean."""
 
     def assertError(self, result):
         self.assertIsInstance(result, dict)
@@ -81,81 +51,56 @@ class ScanTool(unittest.TestCase):
         self.assertNotIn("findings", result)
         self.assertNotIn("redacted_text", result)
 
-    def test_200_returns_the_scan_result_unchanged(self):
-        result, seen = self.call(reply(200, CLEAN))
-        self.assertEqual(result, CLEAN)
-        self.assertTrue(seen["url"].endswith("/v1/scan"))
-        self.assertEqual(seen["json"], {"text": "hello"})
+    def test_clean_text_is_clean(self):
+        result = server.scan("hello there")
+        self.assertEqual(
+            result["findings"],
+            [{"type": "secret", "verdict": "clean", "reason_code": None, "detail": {}}],
+        )
+        self.assertEqual(result["redacted_text"].rstrip("\n"), "hello there")
 
-    def test_200_with_a_secret_finding_is_passed_through(self):
-        found = {
-            "findings": [{"type": "secret", "verdict": "found", "detail": {}}],
-            "redacted_text": "x",
-        }
-        result, _ = self.call(reply(200, found))
-        self.assertEqual(result, found)
+    def test_a_secret_is_found_and_redacted(self):
+        result = server.scan(f"x DB_PASSWORD={VAL} y")
+        (finding,) = result["findings"]
+        self.assertEqual(finding["type"], "secret")
+        self.assertEqual(finding["verdict"], "found")
+        self.assertTrue(finding["reason_code"])
+        self.assertTrue(all(c.startswith("SECRET_") for c in finding["reason_code"]))
+        self.assertNotIn(VAL, json.dumps(result))
+        self.assertIn("REDACTED", result["redacted_text"])
+        self.assertEqual(finding["detail"]["redacted_text"], result["redacted_text"])
 
-    def test_413_reports_status_limit_and_setting(self):
-        detail = {
-            "error": "text_too_large",
-            "bytes": 70000,
-            "limit_bytes": 65536,
-            "setting": "SCAN_FULL_MAX_BYTES",
-        }
-        result, _ = self.call(reply(413, {"detail": detail}))
+    def test_only_the_secret_axis_is_reported(self):
+        result = server.scan(f"mail jane@example.invalid DB_PASSWORD={VAL}")
+        self.assertEqual([f["type"] for f in result["findings"]], ["secret"])
+
+    def test_no_scanner_is_an_error_not_clean(self):
+        real = server.guards_tools.SCAN_SH
+        server.guards_tools.SCAN_SH = os.path.join(
+            tempfile.gettempdir(), "no-such-scan.sh"
+        )
+        try:
+            self.assertError(server.scan(f"DB_PASSWORD={VAL}"))
+        finally:
+            server.guards_tools.SCAN_SH = real
+
+    def test_text_over_the_limit_is_an_error_and_is_not_scanned(self):
+        result = server.scan("a" * (server.guards_tools.MAX_TEXT + 1))
         self.assertError(result)
-        msg = result["error"]
-        self.assertIn("413", msg)
-        self.assertIn("65536", msg)
-        self.assertIn("SCAN_FULL_MAX_BYTES", msg)
-        self.assertNotIn("unreachable", msg)
+        self.assertIn("nothing was scanned", result["error"])
 
-    def test_413_without_a_parsable_body_still_names_the_status(self):
-        result, _ = self.call(reply(413, text="Request Entity Too Large"))
-        self.assertError(result)
-        self.assertIn("413", result["error"])
-        self.assertNotIn("unreachable", result["error"])
-
-    def test_500_reports_the_status_not_unreachable(self):
-        result, _ = self.call(reply(500, text="boom"))
-        self.assertError(result)
-        self.assertIn("500", result["error"])
-        self.assertNotIn("unreachable", result["error"])
-
-    def test_other_non_2xx_is_an_error(self):
-        for status in (400, 401, 404, 422, 503):
-            result, _ = self.call(reply(status, {"detail": "nope"}))
-            self.assertError(result)
-            self.assertIn(str(status), result["error"])
-
-    def test_200_that_is_not_a_scan_result_is_an_error(self):
-        for bad in (
-            reply(200, text="<html>proxy</html>"),
-            reply(200, {}),
-            reply(200, {"findings": None}),
-            reply(200, [1]),
-        ):
-            result, _ = self.call(bad)
-            self.assertError(result)
-
-    def test_timeout_says_unreachable(self):
-        result, _ = self.call(httpx.ReadTimeout("timed out"))
-        self.assertError(result)
-        self.assertIn("unreachable", result["error"])
-
-    def test_connection_refused_says_unreachable(self):
-        result, _ = self.call(httpx.ConnectError("connection refused"))
-        self.assertError(result)
-        self.assertIn("unreachable", result["error"])
-        self.assertIn(server.GUARDS_ENDPOINT, result["error"])
+    def test_makes_no_network_call(self):
+        # the server no longer imports an HTTP client at all
+        self.assertFalse(hasattr(server, "httpx"))
+        self.assertFalse(hasattr(server, "GUARDS_ENDPOINT"))
 
     def test_result_is_json_serializable(self):
-        for outcome in (
-            reply(200, CLEAN),
-            reply(413, {"detail": {"bytes": 1, "limit_bytes": 0, "setting": "S"}}),
-            httpx.ConnectError("x"),
+        for text in (
+            "hello",
+            f"DB_PASSWORD={VAL}",
+            "a" * (server.guards_tools.MAX_TEXT + 1),
         ):
-            json.dumps(self.call(outcome)[0])
+            json.dumps(server.scan(text))
 
 
 GUIDE_URIS = [
@@ -199,7 +144,7 @@ class Instructions(unittest.TestCase):
             params = StdioServerParameters(
                 command=sys.executable,
                 args=[PATH],
-                env={**os.environ, "GUARDS_ENDPOINT": "http://127.0.0.1:1"},
+                env={**os.environ},
             )
             async with stdio_client(params) as (r, w), ClientSession(r, w) as session:
                 init = await session.initialize()
@@ -282,7 +227,7 @@ class Resources(unittest.TestCase):
                 input=text,
                 capture_output=True,
                 text=True,
-                env={**os.environ, "GUARDS_ENDPOINT": "http://127.0.0.1:1"},
+                env={**os.environ},
                 check=False,
             ).stdout
             self.assertEqual(

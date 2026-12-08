@@ -4,7 +4,7 @@
 # Covers: bin/guards-switch.sh (off, on, status, times, the 24 hour cap, the launcher), the hooks honouring the flag
 # (the flag file, an expired flag, a broken flag, GUARDS_DISABLE=1), every registered hook sourcing the library (static,
 # so a hook added later cannot forget it), the SessionStart notice, the agent-refusal in publish-guard, and
-# guards_status. Values are fabricated. No service and no network: GUARDS_ENDPOINT points at a closed port.
+# guards_status. Values are fabricated.
 # Needs: bash, jq. Works with or without gitleaks (the context rules catch the literal used here).
 
 set -uo pipefail
@@ -21,7 +21,6 @@ T="$(mktemp -d)"; T="$(cd "$T" && pwd -P)"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home"
 mkdir -p "$HOME/proj" "$HOME/.local/bin" "$HOME/.aws"
-export GUARDS_ENDPOINT="http://127.0.0.1:1"
 unset GUARDS_DISABLE GUARDS_STATE_DIR
 FLAG="$HOME/.local/share/gramatr-guards/disabled"
 VAL="Zq8xK2mNp4Lw9vTd"

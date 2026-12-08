@@ -14,7 +14,6 @@
 # All credential-shaped values are fabricated. Needs bash, jq, git.
 
 set -uo pipefail
-export GUARDS_ENDPOINT="http://127.0.0.1:1"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOOKS="$HERE/../hooks"
 BASH_BIN="$(command -v bash)"

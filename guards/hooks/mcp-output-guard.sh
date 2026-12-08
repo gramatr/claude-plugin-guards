@@ -19,8 +19,6 @@
 #     the result is left unredacted, which is the status quo.
 #   * Only `text` fields of text blocks are scanned and replaced.
 #   * Secrets only, via the vendored scan.sh run locally (no network, fast).
-#     PII / injection stay with combined-hook's service path for Bash;
-#     adding a per-MCP-call service round trip would slow every tool call.
 #   * Fails OPEN on any error (jq missing, scanner failing): a broken hook
 #     must not break MCP tools.
 #
@@ -44,8 +42,8 @@ set -uo pipefail
 # a hook outlives it. Re-runs this script bounded; see deadline-lib.sh.
 # shellcheck source=guards/hooks/deadline-lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/deadline-lib.sh" && guards_deadline withhold-mcp 20
-# Local scan budgets inside that deadline (secret-scan-lib.sh).
-export SS_LOCAL_TIMEOUT="${SS_LOCAL_TIMEOUT:-8}" SS_ENV_TIMEOUT="${SS_ENV_TIMEOUT:-4}"
+# Local scan budget inside that deadline (secret-scan-lib.sh).
+export SS_LOCAL_TIMEOUT="${SS_LOCAL_TIMEOUT:-8}"
 
 [ "${GUARDS_MCP_SCAN:-1}" = "0" ] && exit 0
 
@@ -69,12 +67,9 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 
 # scan_file FILE -> writes FILE.out; returns 0 only if secrets were found and
-# the text changed. Secrets only, fast: the warm service's secret-only route
-# plus the local-environment passes, falling back to the full local scan.sh
-# (see secret-scan-lib.sh). Any failure means "leave this block alone".
+# the text changed. The local scan.sh (see secret-scan-lib.sh). Any failure
+# means "leave this block alone".
 SS_WORK="$WORK"
-# shellcheck source=guards/hooks/degrade-lib.sh
-[ -f "$SCRIPT_DIR/degrade-lib.sh" ] && . "$SCRIPT_DIR/degrade-lib.sh"
 # shellcheck source=guards/hooks/secret-scan-lib.sh
 . "$SCRIPT_DIR/secret-scan-lib.sh"
 scan_file() {
@@ -82,8 +77,7 @@ scan_file() {
   [ "$(wc -c < "$in")" -le "$MAX_BYTES" ] || return 1
   # Out of time (not merely unable to run): exit 124, which deadline-lib.sh
   # turns into withholding the result rather than passing it unscanned.
-  secret_scan "$in" || { [ "$SS_TIMED_OUT" = 1 ] && exit 124; [ -n "${SS_OUTCOME:-}" ] && dg_call_add "$SS_OUTCOME"; return 1; }
-  [ -n "${SS_OUTCOME:-}" ] && dg_call_add "$SS_OUTCOME"
+  secret_scan "$in" || { [ "$SS_TIMED_OUT" = 1 ] && exit 124; return 1; }
   [ -n "$SS_RULES" ] && [ "$SS_CHANGED" -eq 1 ] || return 1
   cp "$SS_OUT" "$in.out"
   RULES="$RULES $SS_RULES"
@@ -124,15 +118,10 @@ case "$KIND" in
   *) exit 0 ;;
 esac
 
-# Once per session, and once more when it is over, say what the service route is not doing
-# (degrade-lib.sh; GUARDS_DEGRADED_NOTE=0 turns it off).
-DG_NOTE=""
-[ -n "${DG_STATE+x}" ] && dg_call_finish mcp "${GUARDS_ENDPOINT:-http://127.0.0.1:8700}"
 if [ "$CHANGED" -ne 1 ]; then
-  [ -z "$DG_NOTE" ] || jq -n --arg n "$DG_NOTE" '{systemMessage: $n, hookSpecificOutput: {hookEventName: "PostToolUse", additionalContext: $n}}'
   exit 0
 fi
 
 RULE_LIST="$(printf '%s' "$RULES" | tr ' ' '\n' | sort -u | grep -v '^$' | paste -sd, -)"
-jq -n --slurpfile out "$NEW" --arg note "guards mcp-output-guard: redacted credential material in the result of ${TOOL_NAME} (detector rule(s): ${RULE_LIST:-unknown}). Treat the redaction markers as intentional." --arg dg "$DG_NOTE" \
-  '{hookSpecificOutput: {hookEventName: "PostToolUse", updatedToolOutput: $out[0], additionalContext: ($note + (if $dg == "" then "" else " " + $dg end))}} + (if $dg == "" then {} else {systemMessage: $dg} end)'
+jq -n --slurpfile out "$NEW" --arg note "guards mcp-output-guard: redacted credential material in the result of ${TOOL_NAME} (detector rule(s): ${RULE_LIST:-unknown}). Treat the redaction markers as intentional." \
+  '{hookSpecificOutput: {hookEventName: "PostToolUse", updatedToolOutput: $out[0], additionalContext: $note}}'
