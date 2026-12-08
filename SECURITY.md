@@ -15,12 +15,10 @@ scope is the most likely to be acted on quickly.
 
 ## Supported versions
 
-Only the latest release is supported. This repository and
-[guards-unified](https://github.com/gramatr/guards-unified) (the server image
-the plugin talks to) move in lockstep (the same version number and tag; see
-[`RELEASING.md`](https://github.com/gramatr/guards-unified/blob/main/docs/RELEASING.md)),
-and the current number is in the [`VERSION`](VERSION) file. Fixes are made on `main` and shipped in a new release; older releases
-are not patched.
+Only the latest release is supported. The current number is in the
+[`VERSION`](VERSION) file. Fixes are made on `main` and shipped in a new release; older releases
+are not patched. The plugin no longer uses a separate server image; see
+[`docs/MIGRATION.md`](docs/MIGRATION.md) if you ran an older release.
 
 ## Past advisories
 
@@ -34,8 +32,8 @@ expired one. Use a fabricated value that has the same shape (for example a
 made-up string with the right prefix and length), and say which rule or
 behaviour it exercises. Useful details:
 
-- the plugin version (the `VERSION` file in the installed copy), the server
-  version (`GET /about` on the service) and your Claude Code permission mode;
+- the plugin version (the `VERSION` file in the installed copy) and your
+  Claude Code permission mode;
 - the exact request or input shape, with fabricated values;
 - what you expected and what happened (for example "the value came back
   unchanged with verdict `clean`");
@@ -49,25 +47,24 @@ tooling.
 
 - A secret that survives redaction when the input is of a kind the documentation
   says is covered: the scanner returns it unchanged, or reports `found` without
-  removing it. The scanner lives in
-  [guards-unified](https://github.com/gramatr/guards-unified); if you are
-  unsure which repository a finding belongs in, report it here.
+  removing it. The scanner (`guards/vendor/secret-guard-core/scan.sh`) is
+  vendored in this repository; a flaw in it is in scope here, even though the
+  code came from the separate
+  [guards-unified](https://github.com/gramatr/guards-unified) project.
 - A bypass of a guard that the documentation says holds, for example a way to
   make a hook stay silent for a case it claims to block (a credential-file read
   or a publish that goes through), or to make the scanner skip text it should
   scan.
-- Problems in the plugin or the service it installs: command injection through
-  a hook payload, unsafe handling of files or paths, the self-heal and update
-  logic, leaking scanned text into logs or error output, or a flaw in the
-  container image, the compose file or the release pipeline.
+- Problems in the plugin: command injection through a hook payload, unsafe
+  handling of files or paths, the self-heal and update logic (including the
+  gitleaks download and its hash check), leaking scanned text into logs or
+  error output, or a flaw in the release pipeline.
 - A vulnerable dependency or a supply-chain weakness that is reachable here.
 
 ## What is not in scope
 
 These are documented limits, not vulnerabilities. They are listed in
-[`docs/LIMITS.md`](docs/LIMITS.md) and in
-[`THREAT-MODEL.md`](https://github.com/gramatr/guards-unified/blob/main/docs/THREAT-MODEL.md#out-of-scope-and-not-defended)
-in guards-unified:
+[`docs/LIMITS.md`](docs/LIMITS.md):
 
 - Anything the documentation already says is not covered: `git push`, Read,
   Grep and WebFetch output, tool inputs other than the publish verbs,
@@ -75,20 +72,17 @@ in guards-unified:
   and similar. Also anything it says is not detected (short values, a bare
   high-entropy value with no context, encodings other than base64, text split
   across calls, and similar).
-- Prompt-injection recall: indirect injection is mostly missed by design (6%
-  measured), and a `clean` verdict is never a safety guarantee.
-- The service has no authentication, no TLS and no rate limit; it is meant to
-  be reachable on loopback only, and `GUARDS_ENDPOINT` sends raw output wherever
-  it points. Exposing it to a network and then reporting
-  that anyone can reach it is a deployment mistake, not a flaw.
-- A scan by the service that times out is not the whole story: each hook has its
-  own shorter deadline, at which it denies (publish, credential-file, outbound
-  and SendMessage guards) or withholds (Bash and MCP output) instead of letting
-  the text through, and the prompt note stays silent (see
-  [`docs/HOOKS.md`](docs/HOOKS.md)). A late PII or injection answer is dropped
-  without a note, deliberately.
-- Findings that need an attacker who already controls the machine, the
-  container runtime or the user's account.
+- PII and prompt injection. The plugin does not detect either, so a `clean`
+  result says nothing about them.
+- A scan that times out: each hook has its own deadline, at which it denies
+  (publish, credential-file, outbound and SendMessage guards) or withholds
+  (Bash and MCP output) instead of letting the text through, and the prompt
+  note stays silent (see [`docs/HOOKS.md`](docs/HOOKS.md)).
+- Findings that need an attacker who already controls the machine or the
+  user's account.
+- Vulnerabilities in the separate guards-unified project (its service and
+  container image). Report those in that repository. Only the vendored
+  `scan.sh` and the patched gitleaks binary it publishes are used here.
 
 If you are unsure whether something is in scope, report it privately and say so.
 
@@ -97,7 +91,7 @@ If you are unsure whether something is in scope, report it privately and say so.
 We rate a defect with the CVSS v3.1 Base metrics and use the standard bands: Low 0.1 to 3.9, Medium 4.0 to 6.9, High 7.0 to 8.9, Critical 9.0 to 10.0. CVSS has no field for some of what a small local tool gets wrong, so we apply these conventions and say so on each advisory:
 
 - **Chance.** Attack complexity is High when the defect depends on chance (below about 5 percent of events) or on an uncommon environment the user chose, and Low when it happens every time for a kind of input or an attacker can cause it.
-- **Where it runs.** Attack vector is Local for anything that runs on the user's machine (the hooks and the loopback service), scope is Unchanged, and user interaction is Required for a path that runs inside a session a person has open.
+- **Where it runs.** Attack vector is Local for anything that runs on the user's machine (the hooks), scope is Unchanged, and user interaction is Required for a path that runs inside a session a person has open.
 - **Confidentiality.** Low when the loss is bounded: one value, or a small fraction of events, and the recipient is inside the session's own trust boundary (the model and the transcript). High when a whole class of credential is exposed, a credential store is read, or the exposure is outside that boundary (a public repository, a world-readable file). None when the user is told (a warning, a deny, withheld output).
 - **Not a vulnerability.** A documented limit (listed above), a failure that is loud and fails closed with nothing leaked, and a finding in a third-party dependency. For the last we point to the upstream advisory.
 

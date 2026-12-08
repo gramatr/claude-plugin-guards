@@ -17,7 +17,7 @@ The guards MCP tools (all value-free: none returns a raw matched value):
 | Ask the publish guard before you try | `check_before_publish(text_or_command, cwd)` |
 | Write commit/PR/issue text | `prepare_publication(kind, title, body)` |
 | Mark a fake fixture line in source | `mark_synthetic(path, lines, reason)` |
-| Is anything degraded or switched off | `guards_status()` |
+| Is anything degraded or switched off (no `jq`, no `gitleaks`) | `guards_status()` |
 | Wrong match on a real non-secret | `report_false_positive(rule, redacted_line, context)` |
 
 Prompts with the same steps: `fix_a_block`, `safe_pr_body`, `fake_fixture_checklist`.

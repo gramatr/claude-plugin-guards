@@ -1,13 +1,12 @@
 # What the guards do not catch
 
-This plugin reduces the chance that a credential, personal data or an injected
-instruction reaches the model, a teammate or a public repository. It is not a
-guarantee. This page lists the known gaps so you can decide what else you need.
+This plugin reduces the chance that a credential reaches the model, a teammate
+or a public repository. It is not a guarantee. This page lists the known gaps so you can decide what else you need.
 Each item says whether a setting changes it.
 
-The design rule behind most of these: **secrets are the one hard rule**, kept
-fast and strict. PII and prompt-injection are best-effort notices that never
-change the text. See [`TRADEOFFS.md`](TRADEOFFS.md) for the history.
+The plugin catches secrets and nothing else. It does not check for personal data
+or prompt injection, so a clean result says nothing about either. See
+[`TRADEOFFS.md`](TRADEOFFS.md) for the history and for why they were removed.
 
 ## Coverage gaps (what is never looked at)
 
@@ -123,9 +122,8 @@ depends on the curl version (visible on 7.81, hidden on 8.5.0). See
 [`OUTBOUND-SAFE-FORMS.md`](OUTBOUND-SAFE-FORMS.md) for each form, measured.
 
 **Cost.** A command that names no client costs about 3 ms. A command that
-names one costs about 190 to 230 ms with the service (measured on a busy
-machine), because the command text is scanned; a file-reference deny skips the
-scan and costs about 45 ms.
+names one has its text scanned locally; a file-reference deny skips the scan
+and costs about 45 ms.
 
 **A sandbox placeholder** (`SANDBOX_MASKED_<id>`) is removed before the text is
 read. The real placeholder format of Claude Code's sandbox credential masking is
@@ -135,24 +133,20 @@ masking), which this guard complements and does not replace.
 
 ## Size and position limits
 
-- **PII and injection are flagged on the first 2 KB of a Bash output only**
-  (`FLAG_MAX_BYTES`). Personal data or an injected instruction later in a long
-  output is never flagged. This is the price of keeping the hook fast: the
-  models cost roughly 0.25 s per KB (the server documents the same figure), and splitting the work in parallel made
-  them slower, not faster. `FLAG_MAX_BYTES` is read by the hook, not the
-  server. Raising it costs latency; `0` turns the flags off.
 - **Secrets are scanned in the first 256 KB of each Bash stream only**
   (`SECRET_MAX_BYTES`). The rest is returned unscanned, with a warning
   prepended.
-- **The older single-call path scans only the first 24 KB** (`SCAN_MAX_BYTES`)
-  and says so. `SendMessage` has the same 24 KB cap per field.
+- **A large Bash output is slow to scan.** A 190 KB output takes about 1.4 s on
+  Linux with bash 5 and noticeably longer under macOS system bash 3.2 (about
+  10 s measured on a CI runner). The Bash hook's own deadline is 10 s, after
+  which the output is withheld, so on a slow machine a big output can be
+  withheld and has to be produced again in smaller pieces. This is a trade-off
+  of dropping the service; see [`TRADEOFFS.md`](TRADEOFFS.md).
 - **MCP text blocks over 512 KB are skipped silently** (`MCP_GUARD_MAX_BYTES`)
   and arrive unredacted, with no note.
-- **The plugin's own `scan` MCP tool posts the whole text to the server's
-  `/v1/scan`**, which refuses bodies over 64 KiB with HTTP 413 (guards-unified
-  #17, released after 0.2.3). The tool then returns its `{"error": ...}` shape,
-  never a "clean" result, and its message names the real cause ("guards backend
-  refused the text: HTTP 413, N bytes is over the limit ...").
+- **The plugin's own `scan` MCP tool refuses text over 512 KB.** It returns an
+  `{"error": ...}` shape that names the limit and says nothing was scanned,
+  never a "clean" result.
 - **The publish guard reads at most 512 KB** per named file and of the staged
   diff (`PUBLISH_GUARD_MAX_BYTES`); it says so when it cuts a diff, and nothing
   past the cut is scanned.
@@ -182,10 +176,9 @@ masking), which this guard complements and does not replace.
   quoted or `$`-expanded argument in the same command (falls back to the tracked
   changes against `HEAD`; a new untracked file is not seen). Untracked files that
   nothing stages are never scanned.
-- **Very large inputs with thousands of matches are slow.** A timeout in the
-  scanner keeps the original text rather than withholding it, so a scan that
-  runs out of time is a leak, not a block. This was a deliberate choice; see
-  [`TRADEOFFS.md`](TRADEOFFS.md).
+- **Very large inputs with thousands of matches are slow.** A scan that runs out
+  of time is not passed as clean: the Bash and MCP hooks withhold the output and
+  the publish guard denies (see "Operational limits" below).
 - **The credential-file content sniff reads only the first 10 MiB** of a file
   (`CREDFILE_SNIFF_MAX_BYTES`).
 
@@ -196,8 +189,7 @@ masking), which this guard complements and does not replace.
   the hooks turn on for the scanner they run locally: it redacts the exact
   values of environment variables with secret-looking names. That does not see
   values that are not in the session environment, values under 8 characters,
-  placeholders, or values that are existing file paths. The container cannot see
-  your environment at all.
+  placeholders, or values that are existing file paths.
 - **Access-key and client IDs are not redacted by default**
   (`SECRET_GUARD_REDACT_KEY_IDS=1` changes that). They are semi-public
   identifiers; the secret half is the boundary.
@@ -212,19 +204,10 @@ masking), which this guard complements and does not replace.
   treated as a password, and a heading that ends in a keyword plus a colon,
   followed by exactly one word, still has that word redacted because it cannot
   be told from a YAML scalar.
-- **Prompt injection:** the injection finding is jailbreak and override
-  detection. Measured recall on indirect injection (malicious instructions
-  embedded in data with no override language) is about 6% on real tool-output
-  attacks (InjecAgent, n=200). A "clean" verdict is not a safety guarantee. The
-  warning is also shown only above a 0.95 confidence floor, because benign
-  security-themed text scored 0.86 to 0.91.
-- **PII:** only the entity types the server is configured for are found: six by
-  default since v0.2.10 (`IP_ADDRESS`, `PERSON` and `LOCATION` are off unless
-  `PII_ENTITIES` adds them). PII is noted, never removed, by default
-  (`PII_GUARD_MODE=redact` changes that for the Bash hook and outgoing
-  messages). Each type is named once per session by default
-  (`GUARDS_PII_NOTE_ONCE`), so a second match of the same type in the same
-  session raises no note, and `GUARDS_PII_IGNORE_ENTITIES` filters the note.
+- **PII and prompt injection are not checked.** The plugin looks for secrets
+  only. A "clean" result says nothing about personal data or injected
+  instructions. Settings from earlier versions that mention them do nothing;
+  see [`MIGRATION.md`](MIGRATION.md).
 
 ## False positives you will meet
 
@@ -238,76 +221,56 @@ masking), which this guard complements and does not replace.
   elsewhere it denies. The credential-file guard does the same for a `.env`,
   kubeconfig, `.npmrc`/`.pypirc` or terraform state: it asks only where a person
   can answer, so in `auto` an agent that needs one is denied, not prompted.
-- **PII notes on ordinary developer output** were a common nuisance before
-  v0.2.10 (a tool name tagged as a person, a git remote as an email address, a
-  timestamp as a phone number); with the current defaults none of the three
-  occurs. They are notes only.
 
 ## Operational limits
 
-- **Latency is not always under one second with the flags on.** The Bash hook
-  waits for the PII and injection models on up to `FLAG_MAX_BYTES` (2 KB) of
-  output, at about 0.25 s per KB, and it runs after every Bash call, so you feel
-  this on all work. `FLAG_MAX_BYTES=0` removes it at the cost of no PII or
-  injection notes. Earlier timings were taken before v0.2.10 changed the
-  default PII setup and were removed instead of re-measured.
-- **Scan latency scales with your CPU.** The compose file allows 16 CPUs and 4 GB
-  of memory for the service; a small machine will be slower, and a container
-  killed for exceeding memory looks like an intermittent outage.
+- **Scan latency scales with your CPU and your bash.** The scanner is a bash
+  script that runs after every Bash call. See "A large Bash output is slow to
+  scan" above for the numbers.
 - **A hook that exceeds its timeout fails open in Claude Code** (verified, Claude Code 2.1.304, see [`HOOKS.md`](HOOKS.md)): the hook is
   killed and the tool call or output goes through unchecked. Each hook
   therefore has its own shorter deadline and a deliberate outcome at expiry
   (deny for the publish and credential-file guards, withhold for the Bash and
   MCP output hooks), listed in [`HOOKS.md`](HOOKS.md). The cost is that a hung
   scanner now blocks a publish or hides one command's output until you retry.
-- **A missing `jq` degrades every hook, visibly.** The publish and
+- **A missing `jq` weakens every hook, visibly.** The publish and
   credential-file guards still decide (awk reads the payload) but the publish
   guard skips the gitleaks pass, so vendor-token formats are not checked. The
   Bash, MCP-result and SendMessage hooks cannot redact without `jq`: a result or
   message with credential material is withheld or denied with a reason that says
   to install it, and anything else passes with a note that only the built-in
-  checks ran (no PII or injection notes). The prompt hook is advisory and stays
+  checks ran. The prompt hook is advisory and stays
   silent. The `check_before_publish` tool answers `unknown`, never allow, when it
   could not inspect.
-- **Docker is required for PII and injection.** Without it only secret
-  detection runs. The service stack is not supported on Windows; Windows is not
+- **gitleaks is installed automatically on Linux and macOS only.** On another
+  platform, or when the download fails, install it yourself; without it only the
+  built-in private-key and key-name passes run and vendor token formats are not
+  checked. The self-heal script uses `curl` to download it. Windows is not
   tested.
-- **The service has no authentication** and sees raw tool output. It is bound
-  to loopback on purpose. Do not expose it, and be careful what you set
-  `GUARDS_ENDPOINT` to.
-- **Auto-update trust.** Watchtower, with access to the Docker socket, pulls
-  the floating `:cpu` tag every five minutes, so a published image reaches your
-  machine within minutes. Pin the tag and remove Watchtower if that is not
-  acceptable.
 
 ## Maintenance gaps
 
 - **Hook tests use stubs.** `sendmessage-guard.sh`, `userpromptsubmit-guard.sh`,
-  `guards-selfheal.sh` and `mcp/server.py` have automated tests, but against a
-  stub service and stubbed `docker`, `curl` and HTTP client, not the real
-  models. What a real Claude Code session does with their output was verified
-  by hand (see [`HOOKS.md`](HOOKS.md)).
+  `guards-selfheal.sh` and `mcp/server.py` have automated tests, but with stubbed
+  `curl`, `git`, `timeout` and `sleep`. What a real Claude Code session does
+  with their output was verified by hand (see [`HOOKS.md`](HOOKS.md)).
 - **The vendored `scan.sh` is copied by hand** from `app/scan.sh` in
   [guards-unified](https://github.com/gramatr/guards-unified). This repository's
   CI (`scan-sh-drift`) fails when the copy differs from guards-unified's `main`
   (or the same tag on a tag build) apart from the two-line header, so a drift
   cannot go unnoticed. The check still needs the copy to be made: a scanner fix
-  that lands only in guards-unified reaches the local fallback after the paired
+  that lands only in guards-unified reaches this plugin after the paired
   sync commit here, and until guards-unified's change is merged this check
   compares against the old file.
 - **Versions move in lockstep,** but each repository's CI cannot see the other,
   so equal `VERSION` files are a release-checklist step.
-- **gitleaks versions** are pinned in two places (the self-heal script and the
-  vendored Dockerfile) and kept equal by hand.
-- **Known CVEs** in the Go modules bundled with the pinned gitleaks release
-  are not suppressed. The scan image builds gitleaks from its tag with fixed
-  `klauspost/compress`, `x/crypto`, `x/text`, `ulikunitz/xz`,
-  `nwaples/rardecode/v2` and `mholt/archives` (six modules) and a current Go
-  toolchain, the same list as guards-unified's `Dockerfile.cpu`; a CI check
-  (`dockerfile-go-drift`) fails if the two lists differ. `.trivyignore` is empty. For a machine without Docker, the self-heal script
-  downloads the patched gitleaks that guards-unified publishes with each release
-  (from the first release that carries it) and checks it against SHA-256 values
-  this plugin carries, `guards/vendor/secret-guard-core/gitleaks-assets.sha256`.
-  If that fails (no asset yet, a hash mismatch, an unsupported platform) it falls
-  back to the unpatched upstream release and says so in its log; that warning is
-  the only signal, and the host then runs the weaker binary.
+- **The gitleaks version** is pinned in the self-heal script, and the hashes it
+  checks are in `guards/vendor/secret-guard-core/gitleaks-assets.sha256`, which
+  a CI check keeps equal to guards-unified's.
+- **Known CVEs** in the Go modules bundled with the upstream gitleaks release are
+  not suppressed. The self-heal script downloads the patched gitleaks that
+  guards-unified publishes with each release and checks it against SHA-256
+  values this plugin carries. If that fails (no asset yet, a hash mismatch, an
+  unsupported platform) it falls back to the unpatched upstream release and says
+  so in its log; that warning is the only signal, and the host then runs the
+  weaker binary.

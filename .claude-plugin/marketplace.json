@@ -1,6 +1,6 @@
 {
   "name": "gramatr-guards",
-  "description": "Secret, PII and prompt-injection guards for Claude Code: redacts secrets in Bash and MCP output and outgoing messages, denies reads of credential files, blocks credentials in issues, PRs and commits, and flags PII and likely injection. Backed by the guards-unified service.",
+  "description": "Secrets catcher for Claude Code: redacts secrets in Bash and MCP output and outgoing messages, denies reads of credential files, blocks credentials in issues, PRs and commits. Runs a bundled scanner on your machine; no service.",
   "owner": {
     "name": "gramatr",
     "email": "support@gramatr.com",
@@ -10,7 +10,7 @@
     {
       "name": "guards",
       "source": "./guards",
-      "description": "Eight hooks and an MCP scan tool for secret, PII and injection detection — see guards/README.md and docs/.",
+      "description": "Eight hooks and an MCP scan tool for secret detection — see guards/README.md and docs/.",
       "license": "MIT",
       "homepage": "https://github.com/gramatr/claude-plugin-guards",
       "repository": "https://github.com/gramatr/claude-plugin-guards"
