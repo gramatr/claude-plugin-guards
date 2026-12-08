@@ -12,8 +12,8 @@ on:
         default: ""
   schedule:
     # Weekly, independent of any code change — catches newly-disclosed
-    # CVEs in gitleaks / the vendored secret-guard-core image without
-    # anyone having to remember to re-run a scan by hand.
+    # CVEs in the repository without anyone having to remember to re-run
+    # a scan by hand.
     - cron: "0 7 * * 1"
 
 permissions:
@@ -48,6 +48,9 @@ jobs:
       - name: credfile-guard tests
         # Generates throwaway keys at run time; nothing real is read.
         run: bash guards/tests/credfile-guard.test.sh
+      - name: scan redaction regression tests
+        # Throwaway keys generated at run time with openssl; a confirmed secret must never come back unchanged.
+        run: bash guards/tests/scan-redaction.test.sh
       - name: mcp-output-guard tests
         # Fabricated values only.
         run: bash guards/tests/mcp-output-guard.test.sh
@@ -126,7 +129,7 @@ jobs:
           bash guards/tests/no-service.test.sh
           bash guards/tests/secret-scan-lib.test.sh
       - name: guards-selfheal tests
-        # Stub docker/curl/git/timeout/sleep on PATH; no container or network.
+        # Stub curl/git/timeout/sleep on PATH; no network.
         run: bash guards/tests/guards-selfheal.test.sh
       - name: gitleaks install tests (patched download, hash check, upstream fallback)
         # Stub curl serving fixture tarballs; no network. Fabricated binaries.
@@ -213,24 +216,6 @@ jobs:
         env:
           SERVER_REF: ${{ inputs.server_ref }}
         run: bash guards/tests/gitleaks-assets-drift.sh
-      - name: Vendored Dockerfile patches the same Go modules as guards-unified Dockerfile.cpu
-        # The scan image must fix the modules the server image fixes (same tag on a tag build, else main).
-        env:
-          SERVER_REF: ${{ inputs.server_ref }}
-        run: bash guards/tests/dockerfile-go-drift.sh
-
-  hadolint:
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Lint vendored Dockerfile
-        # failure-threshold error: fail the build on real errors, not
-        # DL30xx style nags (unpinned apt packages, ENV var naming) —
-        # verified locally that the current Dockerfile only trips
-        # warning-level rules, and a 100%-warnings gate that always
-        # fails is as ignorable as no gate at all.
-        run: docker run --rm -i hadolint/hadolint hadolint --failure-threshold error - < guards/vendor/secret-guard-core/Dockerfile
 
   cve-scan:
     runs-on: ubuntu-latest
@@ -245,23 +230,9 @@ jobs:
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           exit-code: "1"
-      - name: Build vendored secret-guard-core image
-        run: docker build -t secret-guard-core:ci guards/vendor/secret-guard-core
-      - name: Redaction regression test (runs scan.sh inside the built image)
-        # Throwaway keys generated at run time; a confirmed secret must
-        # never come back unchanged.
-        run: SCAN_IMAGE=secret-guard-core:ci bash guards/tests/scan-redaction.test.sh
-      - name: Trivy image scan
-        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
-        with:
-          scan-type: image
-          image-ref: secret-guard-core:ci
-          severity: CRITICAL,HIGH
-          ignore-unfixed: true
-          exit-code: "1"
 
   flag-scheduled-failure:
-    needs: [shellcheck, scan-sh-drift, hadolint, cve-scan]
+    needs: [shellcheck, scan-sh-drift, cve-scan]
     if: always() && github.event_name == 'schedule' && contains(needs.*.result, 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -274,6 +245,6 @@ jobs:
               owner: context.repo.owner,
               repo: context.repo.repo,
               title: `CI: scheduled lint/CVE scan failed — ${new Date().toISOString().slice(0, 10)}`,
-              body: `The weekly scheduled run of [this workflow](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}) failed on main with no associated code change — likely a newly-disclosed CVE or a Dockerfile/lint regression surfaced by an upstream base-image update. See the run for details.`,
+              body: `The weekly scheduled run of [this workflow](${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}) failed on main with no associated code change — likely a newly-disclosed CVE or a lint regression surfaced by an upstream tool update. See the run for details.`,
               labels: ["security", "ci-failure"],
             });

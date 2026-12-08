@@ -1,5 +1,3 @@
-# Intentionally empty: no finding is suppressed. The scan image builds gitleaks
-# from its release tag with fixed Go modules (see
-# guards/vendor/secret-guard-core/Dockerfile), so the CVE gate runs unfiltered.
+# Intentionally empty: no finding is suppressed, so the CVE gate runs unfiltered.
 # Do not add an ID here to turn a red check green: fix the dependency, or open
 # an issue in the coordination repo with the reason and an expiry first.

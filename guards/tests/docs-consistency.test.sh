@@ -8,7 +8,7 @@
 #      docs/HOOKS.md and in the table of guards/README.md, and every guard (not the
 #      self-heal) has a row in the failure-mode matrix;
 #   2. HOOKS.md and README.md state the number of registered hooks, in words;
-#   3. every GUARDS_*, CREDFILE_* and SS_SERVICE_TIMEOUT setting that
+#   3. every GUARDS_* and CREDFILE_* setting that
 #      outbound-guard.sh reads is listed in docs/CONFIGURATION.md;
 #   4. LIMITS.md has an "Outbound commands" section and no longer says curl is not
 #      covered; HOOKS.md has the outbound guard in the ask-versus-deny table.
@@ -58,7 +58,7 @@ check_docs() {
   rows="$(grep -c -E '^\| [0-9]+ \| `' "$readme")"
   if [ "$rows" -eq "$n" ]; then ok; else bad "guards/README.md hook table has $rows numbered rows, hooks.json has $n"; fi
 
-  for v in $(grep -o -E '\$\{?(GUARDS_[A-Z_]+|CREDFILE_[A-Z_]+|SS_SERVICE_TIMEOUT)' "$root/guards/hooks/outbound-guard.sh" | tr -d '${' | sort -u); do
+  for v in $(grep -o -E '\$\{?(GUARDS_[A-Z_]+|CREDFILE_[A-Z_]+)' "$root/guards/hooks/outbound-guard.sh" | tr -d '${' | sort -u); do
     case "$v" in GUARDS_DEADLINE_INNER) continue ;; esac
     if grep -q "\`$v\`" "$conf"; then ok; else bad "docs/CONFIGURATION.md does not list $v, which outbound-guard.sh reads"; fi
   done
@@ -117,12 +117,6 @@ grep -q 'Blocked by guards <hook>:' "$REPO/guards/mcp/guards_tools.py" && grep -
 grep -F 'GUARDS_CRED_IDENTITY_USE' "$REPO/docs/CONFIGURATION.md" | grep -q 'decrypted' && ok || bad "CONFIGURATION.md says the exemption does not cover a tool's decrypted output"
 grep -F 'GUARDS_CRED_IDENTITY_USE' "$REPO/docs/CONFIGURATION.md" | grep -q 'rewrite' && ok || bad "CONFIGURATION.md says ssh-keygen -p can rewrite a key"
 grep -q 'exempts the credential, not the tool' "$REPO/docs/LIMITS.md" && ok || bad "LIMITS.md states the limits of the use-only registry"
-
-# Without a Hugging Face token the service does not start (coordination#93): no doc may say PII keeps working.
-if grep -rn -i -E 'secret and PII findings work normally|the stack can still start|only the injection finding' "$REPO/guards/README.md" "$REPO/guards/docker/docker-compose.yml" "$REPO/guards/bin/guards-selfheal.sh" "$REPO/docs" > /dev/null; then
-  bad "a doc says the service runs and PII works without an HF_TOKEN"
-else ok; fi
-grep -q 'does not start' "$REPO/guards/README.md" && ok || bad "the README says the service does not start without a token"
 
 echo "docs-consistency: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

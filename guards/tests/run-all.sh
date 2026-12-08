@@ -33,7 +33,7 @@ step() { # step LABEL CMD...
   fi
 }
 
-SUITES=(credfile-guard publish-guard secret-scan-lib no-service combined-hook mcp-output-guard scan-redaction scan-sh-drift dockerfile-go-drift deny-messages
+SUITES=(credfile-guard publish-guard secret-scan-lib no-service combined-hook mcp-output-guard scan-redaction scan-sh-drift deny-messages
         sendmessage-guard userpromptsubmit-guard guards-selfheal gitleaks-install
         cred-use-registry credfile-battery
         credclass-lib credfile-diff deadline-fallback realpath-lib outbound-guard scan-bash-compat docs-consistency glob-order build-pins guards-switch workflow-timeouts hook-deadlines-bounded approvals-report tag-version-check)
@@ -100,18 +100,6 @@ fi
 echo "hook deadlines"
 step "hook-deadlines" bash guards/tests/hook-deadlines.test.sh
 step "outbound-safeforms" bash guards/tests/outbound-safeforms.test.sh
-
-# The cve-scan CI job runs scan-redaction INSIDE the vendored scan image, where
-# paths and users differ from this machine (a $HOME-based test passed here and
-# failed there). Mirror that when docker is available.
-if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
-  echo "inside the scan image (as the cve-scan CI job)"
-  if docker build -q -t secret-guard-core:run-all guards/vendor/secret-guard-core >/dev/null 2>&1; then
-    step "scan-redaction (SCAN_IMAGE)" env SCAN_IMAGE=secret-guard-core:run-all bash guards/tests/scan-redaction.test.sh
-  else
-    echo "  skip  could not build the scan image"
-  fi
-fi
 
 [ "$fail" -eq 0 ] && echo "ALL OK" || echo "FAILURES"
 exit "$fail"
