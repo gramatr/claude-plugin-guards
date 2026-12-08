@@ -113,5 +113,17 @@ else
   ok
 fi
 
+# An EXIT trap that expands an array which may still be empty is an unbound variable under set -u in bash 3.2 (macOS
+# system bash): the trap prints an error on every run. Linux bash 5 accepts it, so check the source: a trap line must
+# not expand "${NAME[@]}" bare, only as ${NAME[@]+"${NAME[@]}"}.
+bare_trap_arrays() { grep -nE "^[[:space:]]*trap .*[^+]\"\\$\{[A-Za-z_]+\[@\]\}\"" "$@" 2>/dev/null; }
+bare="$(bare_trap_arrays "$HOOKS_SRC"/*.sh "$HOOKS_SRC"/../bin/*.sh)"
+[ -z "$bare" ] && ok || bad "a trap expands an array bare (breaks under set -u on bash 3.2): $bare"
+# negative control: the checker does flag the old form
+printf '%s\n' "trap 'rm -f \"\${TMP_FILES[@]}\"' EXIT" > "$T/old-trap.sh"
+[ -n "$(bare_trap_arrays "$T/old-trap.sh")" ] && ok || bad "the bare-array trap checker does not flag the old form"
+printf '%s\n' "trap 'rm -f \${TMP_FILES[@]+\"\${TMP_FILES[@]}\"}' EXIT" > "$T/new-trap.sh"
+[ -z "$(bare_trap_arrays "$T/new-trap.sh")" ] && ok || bad "the bare-array trap checker flags the guarded form"
+
 echo "sendmessage-guard: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]

@@ -59,7 +59,8 @@ SM_T0="$(date +%s)"
 LOCAL_BY=9
 
 TMP_FILES=()
-trap 'rm -f "${TMP_FILES[@]}"' EXIT
+# ${arr[@]+...}: an empty array is an unbound variable under set -u in bash 3.2 (macOS system bash).
+trap 'rm -f ${TMP_FILES[@]+"${TMP_FILES[@]}"}' EXIT
 
 RAW="$(cat)"
 # shellcheck source=guards/hooks/json-lib.sh
