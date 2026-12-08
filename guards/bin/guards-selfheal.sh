@@ -192,7 +192,12 @@ check_plugin_update() {
   # everything else here: no network, no verdict, not an error.
   local installed_commit latest_commit
   installed_commit="$(basename "$GUARDS_ROOT")"
-  latest_commit="$(timeout 5 git ls-remote https://github.com/gramatr/claude-plugin-guards.git main 2>/dev/null | awk '{print $1}')"
+  # macOS has no `timeout`: without it the check used to fail silently and never produced the note.
+  if command -v timeout >/dev/null 2>&1; then
+    latest_commit="$(timeout 5 git ls-remote https://github.com/gramatr/claude-plugin-guards.git main 2>/dev/null | awk '{print $1}')"
+  else
+    latest_commit="$(git ls-remote https://github.com/gramatr/claude-plugin-guards.git main 2>/dev/null | awk '{print $1}')"
+  fi
   if [ -z "$latest_commit" ]; then
     return 0
   fi

@@ -34,7 +34,8 @@ SCRIPT="$T/p/guards/bin/guards-selfheal.sh"
 for d in /usr/local/bin /usr/bin /bin; do
   for f in "$d"/*; do
     n="$(basename "$f")"
-    case "$n" in docker|gitleaks|curl|git|jq|systemctl) continue ;; esac
+    # no `timeout` either: macOS has none, and the script has to work without it
+    case "$n" in docker|gitleaks|curl|git|jq|systemctl|timeout) continue ;; esac
     [ -e "$T/sys/$n" ] || ln -s "$f" "$T/sys/$n" 2>/dev/null
   done
 done
