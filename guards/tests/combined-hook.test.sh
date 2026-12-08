@@ -86,7 +86,22 @@ for _ in 1 2; do
   hook "${big}$SEC" "" > /dev/null; again="$(cat "$T/ms")"
   [ "$again" -lt "$MS" ] && MS="$again"
 done
+# Say where the time goes, so a slow runner can be read from the log (bash version, locale, scan alone, whole hook).
+echo "timing: bash ${BASH_VERSION%%[( ]*} (hook shell: $(bash -c 'echo ${BASH_VERSION%%[( ]*}')) LANG=${LANG:-} LC_ALL=${LC_ALL:-}; whole hook best-of-three ${MS} ms; scan alone $(
+  s0=$(now_ms); printf '%s' "${big}$SEC" | LC_ALL=C bash "$HERE/../vendor/secret-guard-core/scan.sh" >/dev/null 2>&1; echo $(( $(now_ms) - s0 )) ) ms (C) / $(
+  s0=$(now_ms); printf '%s' "${big}$SEC" | bash "$HERE/../vendor/secret-guard-core/scan.sh" >/dev/null 2>&1; echo $(( $(now_ms) - s0 )) ) ms (session locale); budget $((3000 * BF)) ms"
 [ "$MS" -le $((3000 * BF)) ] && ok || bad "190 KB output took ${MS} ms (budget $((3000 * BF)), best of three)"
+
+# 5b. the scan runs in the C locale (speed under bash 3.2): a secret next to multibyte text is still redacted,
+# whatever the session's locale, and the multibyte text itself comes back intact
+for loc in C.UTF-8 en_US.UTF-8 C; do
+  out="$(hook "日本語のログ ünïcödé 🔑 DB_PASSWORD=$VAL 終わり" "" "LANG=$loc" "LC_ALL=$loc")"
+  so="$(field "$out" stdout)"
+  [[ -n "$so" && "$so" != *"$VAL"* && "$so" == *"日本語のログ ünïcödé 🔑 DB_PASSWORD="*"終わり" ]] && ok || bad "secret next to multibyte text redacted, text intact (locale $loc): ${so:0:90}"
+done
+MBV="ÅÄÖ你好世界"   # a fabricated multibyte value
+out="$(hook "$(printf '日本語%.0s' 1 2 3 4 5 6 7 8 9 10) pass""word=$MBV" "")"
+[[ "$(field "$out" stdout)" != *"你好世界"* ]] && ok || bad "a multibyte secret value is redacted"
 
 # 6. past the scan cap: what is inside is scanned, the rest is passed through with a disclosure
 out="$(hook "first $SEC $(python3 -I -c "print('z' * 600)") later $SEC" "" SECRET_MAX_BYTES=200)"
