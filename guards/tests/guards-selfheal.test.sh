@@ -71,7 +71,7 @@ run_heal() {
 rcof() { cat "$S/rc"; }
 
 # 1. up to date, gitleaks present: exit 0, silent on stdout, nothing downloaded, docker never called
-new_state; rm -rf "$T/home"; mkdir -p "$T/home"
+new_state; rm -rf "${T:?}/home"; mkdir -p "$T/home"
 run_heal
 [ "$(rcof)" = 0 ] && ok || bad "exit code is 0 (got $(rcof))"
 [ ! -s "$S/out" ] && ok || bad "up to date: nothing on stdout ($(cat "$S/out"))"
