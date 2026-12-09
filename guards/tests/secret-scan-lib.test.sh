@@ -85,11 +85,21 @@ fi
 
 # The scan runs under the session's locale, not LC_ALL=C: under C, a quoted value after a multibyte delimiter
 # (U+3000 after the = sign) comes back unredacted (a 1,152-case comparison found 96 such shapes). A made-up value.
+# A UTF-8 locale that exists here: C.UTF-8 on Linux, en_US.UTF-8 on macOS (which has no C.UTF-8; asking for it
+# silently falls back to C and would reproduce the leak this check guards against).
+U8=""
+for l in C.UTF-8 en_US.UTF-8 en_US.utf8 C.utf8; do
+  if [ "$(LC_ALL=$l locale charmap 2>/dev/null)" = "UTF-8" ]; then U8="$l"; break; fi
+done
+if [ -z "$U8" ]; then
+  echo "note: no UTF-8 locale on this machine; the U+3000 check is skipped"
+else
 U3="Zq4Lm8RtWx2KdN7vPb9Y"
 printf 'line before\nSERVICE_API_TOKEN=\xe3\x80\x80"%s" trailing text\nafter\n' "$U3" > "$T/u3000.txt"
-out_u3="$(LC_ALL=C.UTF-8 SS_WORK="$T/work-u3" SECRET_SCAN="$REAL_SCAN" bash -c '. "$1/secret-scan-lib.sh"; mkdir -p "$SS_WORK"; secret_scan "$2" >/dev/null; cat "$SS_OUT"' _ "$HOOKS" "$T/u3000.txt" 2>/dev/null)"
+out_u3="$(LC_ALL=$U8 SS_WORK="$T/work-u3" SECRET_SCAN="$REAL_SCAN" bash -c '. "$1/secret-scan-lib.sh"; mkdir -p "$SS_WORK"; secret_scan "$2" >/dev/null; cat "$SS_OUT"' _ "$HOOKS" "$T/u3000.txt" 2>/dev/null)"
 case "$out_u3" in *"$U3"*) bad "a quoted value after a U+3000 delimiter is left in the output" ;; *) ok ;; esac
 case "$out_u3" in *"line before"*"after"*) ok ;; *) bad "the surrounding text of the U+3000 case is kept" ;; esac
+fi
 
 echo "secret-scan-lib: $pass passed, $fail failed"
 [ "$fail" -eq 0 ]
