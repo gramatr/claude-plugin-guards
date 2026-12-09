@@ -12,6 +12,8 @@
 
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=guards/tests/utf8-locale.sh
+. "$HERE/utf8-locale.sh"
 HOOK="${GUARDS_TEST_HOOKS_DIR:-$HERE/../hooks}/combined-hook.sh"
 T="$(mktemp -d)"
 export HOME="$T/home"; mkdir -p "$HOME"
@@ -21,10 +23,23 @@ unset GUARDS_DISABLE
 # sets it (2): the same checks pass at 1 on a real Mac, and correctness is asserted regardless.
 BF="${GUARDS_TEST_BUDGET_FACTOR:-1}"
 
-# A hang must fail in about two minutes, not when the CI job times out: a watchdog ends this script.
-( sleep "${GUARDS_TEST_TIMEOUT:-120}" >/dev/null 2>&1; echo "FAIL: combined-hook suite did not finish in ${GUARDS_TEST_TIMEOUT:-120} s (hung)"; kill -TERM $$ 2>/dev/null ) &
+# A hang must fail in about two minutes, not when the CI job times out: a watchdog ends this script. The watchdog
+# polls once a second and leaves quietly when the suite is done (a flag file) or its parent is gone; killing its
+# `sleep` instead made it carry on and print a false "hung" failure on every normal run.
+PARENT=$$; DONE_FLAG="${TMPDIR:-/tmp}/combined-hook-test-done.$$"; rm -f "$DONE_FLAG"
+(
+  n=0
+  while [ "$n" -lt "${GUARDS_TEST_TIMEOUT:-120}" ]; do
+    sleep 1
+    [ -e "$DONE_FLAG" ] && exit 0
+    kill -0 "$PARENT" 2>/dev/null || exit 0
+    n=$((n + 1))
+  done
+  echo "FAIL: combined-hook suite did not finish in ${GUARDS_TEST_TIMEOUT:-120} s (hung)"
+  kill -TERM "$PARENT" 2>/dev/null
+) >&2 &
 WATCHDOG=$!; disown "$WATCHDOG" 2>/dev/null || true
-trap 'pkill -P "$WATCHDOG" 2>/dev/null; kill "$WATCHDOG" 2>/dev/null; rm -rf "$T"' EXIT
+trap ': > "$DONE_FLAG"; kill "$WATCHDOG" 2>/dev/null; rm -rf "$T" "$DONE_FLAG"' EXIT
 
 pass=0 fail=0
 ok() { pass=$((pass + 1)); }
@@ -94,9 +109,13 @@ done
 echo "timing: bash ${BASH_VERSION%%[( ]*} (hook shell: $(bash -c 'echo ${BASH_VERSION%%[( ]*}')) LANG=${LANG:-} LC_ALL=${LC_ALL:-}; 190 KB hook, best of up to three: ${MS} ms (budget $((3000 * BF)) ms)"
 [ "$MS" -le $((3000 * BF)) ] && ok || bad "190 KB output took ${MS} ms (budget $((3000 * BF)), best of three)"
 
-# 5b. the scan runs in the C locale (speed under bash 3.2): a secret next to multibyte text is still redacted,
-# whatever the session's locale, and the multibyte text itself comes back intact
-for loc in C.UTF-8 en_US.UTF-8 C; do
+# 5b. a secret next to multibyte text is still redacted and the text comes back intact, under a real UTF-8 locale
+# (found at run time: macOS has no C.UTF-8) and under C
+require_utf8_locale; have_utf8=$?
+[ "$have_utf8" = 1 ] && bad "a working UTF-8 locale is available on CI"
+locs=(C)
+[ "$have_utf8" = 0 ] && locs=("$UTF8_LOCALE" C)
+for loc in "${locs[@]}"; do
   out="$(hook "日本語のログ ünïcödé 🔑 DB_PASSWORD=$VAL 終わり" "" "LANG=$loc" "LC_ALL=$loc")"
   so="$(field "$out" stdout)"
   [[ -n "$so" && "$so" != *"$VAL"* && "$so" == *"日本語のログ ünïcödé 🔑 DB_PASSWORD="*"終わり" ]] && ok || bad "secret next to multibyte text redacted, text intact (locale $loc): ${so:0:90}"

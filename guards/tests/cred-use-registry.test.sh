@@ -119,10 +119,10 @@ canary_ssh_add_operand() {
   clean "ssh-add KEY, -l, -L" "$BODY_ED" "$out"
 }
 canary_openssl_sign() {
-  clean "openssl dgst -sign KEY" "$BODY_RSA" "$(run openssl dgst -sha256 -sign "$RSA" "$W/f" | tr -c '[:print:]\n' '.')"
+  clean "openssl dgst -sign KEY" "$BODY_RSA" "$(run openssl dgst -sha256 -sign "$RSA" "$W/f" | LC_ALL=C tr -c '[:print:]\n' '.')"
   clean "openssl req -new -key KEY" "$BODY_RSA" "$(run openssl req -new -key "$RSA" -subj /CN=x)"
   openssl dgst -sha256 -binary "$W/f" > "$W/digest" 2> /dev/null
-  clean "openssl pkeyutl -sign -inkey KEY" "$BODY_RSA" "$(run openssl pkeyutl -sign -inkey "$RSA" -in "$W/digest" -pkeyopt digest:sha256 | tr -c '[:print:]\n' '.')"
+  clean "openssl pkeyutl -sign -inkey KEY" "$BODY_RSA" "$(run openssl pkeyutl -sign -inkey "$RSA" -in "$W/digest" -pkeyopt digest:sha256 | LC_ALL=C tr -c '[:print:]\n' '.')"
   openssl req -new -key "$RSA" -subj /CN=x -out "$W/csr.pem" 2> /dev/null
   clean "openssl x509 -req -signkey KEY" "$BODY_RSA" "$(run openssl x509 -req -in "$W/csr.pem" -signkey "$RSA" -days 1)"
   clean "openssl s_client -key KEY" "$BODY_RSA" "$(run openssl s_client -key "$RSA" -connect 127.0.0.1:9 < /dev/null)"

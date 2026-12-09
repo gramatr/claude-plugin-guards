@@ -11,6 +11,8 @@
 
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=guards/tests/utf8-locale.sh
+. "$HERE/utf8-locale.sh"
 HOOKS="${GUARDS_TEST_HOOKS_DIR:-$HERE/../hooks}"
 REAL_SCAN="$HOOKS/../vendor/secret-guard-core/scan.sh"
 
@@ -81,6 +83,21 @@ if command -v timeout >/dev/null 2>&1; then
   [ "$r" = "1 0 none 1" ] && [ "$took" -le 6 ] && ok || bad "hung scanner: rc=1 and timed out within the budget ($r, ${took}s)"
 else
   ok
+fi
+
+# The scan runs under the session's locale, not LC_ALL=C: under C, a quoted value after a multibyte delimiter
+# (U+3000 after the = sign) comes back unredacted (a 1,152-case comparison found 96 such shapes). A made-up value.
+# The locale is found at run time (macOS has no C.UTF-8; asking for it silently falls back to C and would reproduce
+# the leak this check guards against) and proven multibyte. No UTF-8 locale on CI is a failure, not a skip.
+require_utf8_locale; have_utf8=$?
+if [ "$have_utf8" = 1 ]; then
+  bad "a working UTF-8 locale is available on CI"
+elif [ "$have_utf8" = 0 ]; then
+  U3="Zq4Lm8RtWx2KdN7vPb9Y"
+  printf 'line before\nSERVICE_API_TOKEN=\xe3\x80\x80"%s" trailing text\nafter\n' "$U3" > "$T/u3000.txt"
+  out_u3="$(LC_ALL="$UTF8_LOCALE" SS_WORK="$T/work-u3" SECRET_SCAN="$REAL_SCAN" bash -c '. "$1/secret-scan-lib.sh"; mkdir -p "$SS_WORK"; secret_scan "$2" >/dev/null; cat "$SS_OUT"' _ "$HOOKS" "$T/u3000.txt" 2>/dev/null)"
+  case "$out_u3" in *"$U3"*) bad "a quoted value after a U+3000 delimiter is left in the output (locale $UTF8_LOCALE)" ;; *) ok ;; esac
+  case "$out_u3" in *"line before"*"after"*) ok ;; *) bad "the surrounding text of the U+3000 case is kept" ;; esac
 fi
 
 echo "secret-scan-lib: $pass passed, $fail failed"

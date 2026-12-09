@@ -33,12 +33,21 @@ secret_scan() {
   : > "$loc"
 
   [ -f "$SECRET_SCAN" ] || return 1
-  # LC_ALL=C: scan.sh works on one big string with =~ and ${x:i:n}; bash 3.2 (macOS) handles every
-  # such operation in multibyte mode, character by character, and a 190 KB output took ~10 s under a
-  # UTF-8 locale against ~2.5 s in C. Redaction works on whole matches, so a match never splits a
-  # multibyte character, and invalid bytes no longer make a regex fail to match.
-  LC_ALL=C SECRET_GUARD_ENV_VALUES=1 SECRET_GUARD_FINDINGS_JSON="$loc" \
-    ss_timeout "${SS_LOCAL_TIMEOUT:-30}" bash "$SECRET_SCAN" < "$in" > "$SS_OUT" 2>"$w/ss.err" || {
+  # The scan runs under the session's own locale on purpose. LC_ALL=C is faster on bash 3.2 (macOS), but it
+  # leaves quoted values unredacted when a multibyte delimiter such as U+3000 sits after the = sign (96 shapes in a
+  # 1,152-case comparison against UTF-8). Speed is not worth a secret in the output; a scan that runs out of time
+  # withholds the output instead (see deadline-lib.sh).
+  # An ideographic space (U+3000, the bytes e3 80 80) is a blank to glibc's UTF-8 locales but not to macOS's, so
+  # "KEY=<U+3000>"value"" left the quoted value unredacted there (the scanner's blank class does not match it). The
+  # scanner is given a copy where that one character is an ordinary space; the copy is what SS_CHANGED is judged
+  # against, so text that holds the character but no secret is neither altered nor reported as changed. The byte
+  # sequence is matched under LC_ALL=C, so this does not depend on which locale the session has.
+  local src="$in" u3=$'\xe3\x80\x80'
+  if LC_ALL=C grep -q -F "$u3" "$in" 2>/dev/null; then
+    LC_ALL=C sed "s/$u3/ /g" "$in" > "$w/ss.norm.in" 2>/dev/null && src="$w/ss.norm.in"
+  fi
+  SECRET_GUARD_ENV_VALUES=1 SECRET_GUARD_FINDINGS_JSON="$loc" \
+    ss_timeout "${SS_LOCAL_TIMEOUT:-30}" bash "$SECRET_SCAN" < "$src" > "$SS_OUT" 2>"$w/ss.err" || {
       case $? in 124|137) SS_TIMED_OUT=1 ;; esac
       return 1
     }
@@ -48,6 +57,6 @@ secret_scan() {
       case " $SS_RULES " in *" $r "*) ;; *) SS_RULES="${SS_RULES:+$SS_RULES }$r" ;; esac
     done
   fi
-  cmp -s "$in" "$SS_OUT" || SS_CHANGED=1
+  cmp -s "$src" "$SS_OUT" || SS_CHANGED=1
   return 0
 }
