@@ -4,6 +4,12 @@ The plugin registers eight hooks (`guards/hooks/hooks.json`) and starts one MCP
 server (`guards/.mcp.json`). This page lists each one and, more importantly,
 what each does **when things go wrong**.
 
+Every hook scans on this machine with the bundled scanner
+(`guards/vendor/secret-guard-core/scan.sh`) and the patched gitleaks that the
+`SessionStart` hook installs. No hook opens a network connection to scan, and
+there is no service to run. The plugin looks for secrets only; it does not check
+for personal data or prompt injection.
+
 For why the hooks are arranged this way (one rewriter per tool), see the
 "Architecture" section of [`guards/README.md`](../guards/README.md).
 
@@ -11,10 +17,10 @@ For why the hooks are arranged this way (one rewriter per tool), see the
 
 | Event | Matcher | Script | Timeout | What it does |
 |---|---|---|---|---|
-| `SessionStart` | `*` | `bin/guards-selfheal.sh` | 270 s | Installs gitleaks if missing, checks for a plugin update, starts and updates the guards-unified container. Always exits 0. |
-| `PostToolUse` | `Bash` | `hooks/combined-hook.sh` | 15 s | Scans stdout and stderr. Redacts secrets; prepends a note for PII (each type named once per session by default, and filterable) and for likely injection. Rewrites the Bash output shape only. |
+| `SessionStart` | `*` | `bin/guards-selfheal.sh` | 150 s | Installs gitleaks if missing (hash verified), warns if `jq` is missing, and notes when the plugin is behind upstream. Always exits 0. |
+| `PostToolUse` | `Bash` | `hooks/combined-hook.sh` | 15 s | Scans stdout and stderr and redacts secrets, up to 256 KB per stream. Rewrites the Bash output shape only. |
 | `PostToolUse` | `mcp__.*` | `hooks/mcp-output-guard.sh` | 30 s | Redacts secrets in MCP tool results of recognised shapes. Skips `^mcp__plugin_gramatr_` by default. |
-| `PreToolUse` | `SendMessage` | `hooks/sendmessage-guard.sh` | 15 s | Redacts secrets in `message`, `summary`, `content` before the message is sent; notes PII (each type once per session by default). Must stay the only `PreToolUse` hook on `SendMessage`. |
+| `PreToolUse` | `SendMessage` | `hooks/sendmessage-guard.sh` | 15 s | Redacts secrets in `message`, `summary`, `content` before the message is sent. Must stay the only `PreToolUse` hook on `SendMessage`. |
 | `PreToolUse` | `Read\|Grep\|Bash` | `hooks/credfile-guard.sh` | 10 s | Denies reads of credential files and of any file containing a private-key header; for `.env`, kubeconfig, `.npmrc`/`.pypirc` and terraform state it asks where a person can answer and denies otherwise. A heredoc that only writes data is not treated as a read (`GUARDS_CRED_HEREDOC_STRIP`), and a file that only names the header in a sentence reads (`GUARDS_CRED_SNIFF_STRICT`). |
 | `PreToolUse` | `Bash`, and MCP tools whose server segment contains `github` (matcher in `hooks.json`) | `hooks/publish-guard.sh` | 40 s | Denies (or asks about) `gh` publishes, `gh api` with a body, `git commit` and GitHub MCP writes that carry credentials. A `git commit` is judged on its message and staged diff, not on unrelated heredocs on the same line (`GUARDS_PUBLISH_COMMIT_SCOPE`). |
 | `PreToolUse` | `Bash` | `hooks/outbound-guard.sh` | 15 s | Denies (or asks about) a Bash command that would send credential material to a remote host: a credential file, or the whole environment, given to `curl`, `wget`, HTTPie, `nc`, `scp`/`rsync`/`sftp` or `ssh`, or a literal credential in the command text. A deny teaches the safe forms. See [`OUTBOUND-SAFE-FORMS.md`](OUTBOUND-SAFE-FORMS.md). |
@@ -24,17 +30,15 @@ MCP server: `mcp/server.py`, with seven tools (`scan(text)`,
 `check_before_publish(text_or_command, cwd, kind)`, `explain_block`,
 `prepare_publication`, `guards_status`, `mark_synthetic`, `report_false_positive`),
 three prompts, four `guards://guide/...` resources and server `instructions` (see "Working with the guards as a coding
-agent" below). `scan` calls the service's
-`POST /v1/scan` with a 15 s client timeout. Anything that is not a real scan
-result comes back as `{"error": ...}`, never as a clean-looking result:
+agent" below). `scan` runs the bundled scanner on this machine and checks
+secrets only. Anything that is not a real scan result comes back as
+`{"error": ...}`, never as a clean-looking result:
 
 | Outcome | Result |
 |---|---|
-| 2xx with a `findings` list | the service's JSON, unchanged |
-| 413 (text over the service limit, 64 KiB by default) | error naming the status, the byte count, the limit and the server setting (`SCAN_FULL_MAX_BYTES`); nothing was scanned |
-| any other non-2xx | error naming the HTTP status and the start of the body |
-| 2xx without a `findings` list | error: answered HTTP 2xx without scan findings |
-| timeout or connection error | error starting "guards backend unreachable at ..." |
+| Scan ran | `findings` with a `secret` verdict (`found` or `clean`) and the redacted text |
+| Text over 512 KB | error naming the limit; nothing was scanned |
+| Scanner missing, crashed or timed out | error saying the local scanner could not run; nothing was scanned |
 
 Two constraints worth knowing when you edit `hooks.json`:
 
@@ -49,60 +53,30 @@ How Claude Code combines two `PreToolUse` decisions on the same Bash call (for
 example `ask` from the credential-file guard and `deny` from the publish guard)
 is Claude Code's behavior and has not been confirmed from this repository.
 
+
 ## Failure-mode matrix
 
-"Service" means the guards-unified container on `GUARDS_ENDPOINT`. "Local
-fallback" means the vendored `scan.sh`, which covers **secrets only**. PII and
-injection have no local fallback, because they need the loaded models.
+"Scanner" means the vendored `scan.sh`, with gitleaks when it is installed. There
+is no service, so nothing here depends on a network.
 
 Legend: **open** = the text or action goes through unchecked; **closed** =
-the action is denied; **degrade** = a weaker check runs and the hook says so.
+the action is denied; **withhold** = the output is replaced by a notice.
 
-| Hook | Service down | Service slow (timeout) | No scanner available |
+| Hook | Scanner runs out of time | Scanner missing or crashing | `jq` missing |
 |---|---|---|---|
-| **Bash output** (`combined-hook.sh`), fast path | Secret scan - **local fallback**, full `scan.sh` with gitleaks, bounded to 6 s inside the hook's 10 s internal deadline (see below). PII and injection notes: absent, with no message. | Secret route times out after 2 s, then the full local scan runs. Flag scan is dropped silently when its budget (0.85 s for 2 KB) passes. | `scan.sh` missing and service down: the hook falls through to the older path, which prints a message to stderr and passes the output through unchanged (**open**). `jq` missing: the built-in scan (private keys, key-name context, session environment values) runs on the whole payload; a result with a finding is **withheld** with a reason that says to install `jq`, a clean one passes with a note that the check was partial (vendor-token formats, PII and injection are not checked). |
-| **Bash output**, older path (`GUARDS_FAST_BASH=0` or `PII_GUARD_MODE=redact`) | **Local fallback** for secrets only; stderr message "falling back to local scan.sh". | The 6 s request limit applies; on timeout it behaves as down. | `scan.sh` missing or not executable: pass-through with a stderr message (**open**). |
-| **MCP result** (`mcp-output-guard.sh`) | **Local fallback** (full `scan.sh`), per text block. | Secret route times out after 2 s, then local scan. Many large blocks in one result run into the 20 s internal deadline, at which the result is **withheld** (see below). | `scan.sh` missing: nothing is scanned (**open**). `jq` missing: as for the Bash hook, a result with a finding is **withheld** (replaced by one text block naming `jq`), a clean one passes with a note. A text block over 512 KB is skipped silently (**open**). A failed scan leaves the block untouched (**open**). |
-| **SendMessage** (`sendmessage-guard.sh`) | **Degrade**: each field gets a local secret-only scan; the hook returns `allow` with the updated input and a note that PII scanning was unavailable. With `GUARDS_DEGRADED_NOTE=0` it returns `allow` even if nothing was found; by default it says so on the first message of an outage and is then silent unless it redacted a secret. | The hook decides reachability from the `message` field and then treats the service as down for all three fields. The three fields share a 4 s budget for the service; a field the service did not answer in time gets the local secret-only scan. Everything is bounded by the 10 s internal deadline, at which the message is **denied**. | `scan.sh` not executable and service down: the fields pass through unchanged while the note still says a local scan ran (**open**). `jq` missing: the built-in scan runs on the whole payload; a message with a finding is **denied** (it cannot be redacted without `jq`) with a reason that says to install `jq`, a clean one is allowed with a note. |
-| **Credential-file guard** (`credfile-guard.sh`) | Does not use the service. Unaffected. | Does not use the service. Internal deadline 6 s: **closed** (deny) if the check does not finish. | `jq` missing: the guard still decides, reading the few fields it needs with awk (**closed** for credential files as usual); if even that cannot find the tool name, the call is denied with a reason that says to install `jq`. A payload `jq` cannot parse is passed (**open**). |
-| **Publish guard** (`publish-guard.sh`) | Service route skipped; the full local scan runs. Still enforces. | Secret route times out after 2 s, then the full local scan. | No scanner can run (service unusable **and** `scan.sh` missing, crashed, or over its 15 s limit), or the whole hook passes 25 s: **closed**, the publish is denied. `jq` missing: the hook still decides, reading the few fields it needs with awk (`json-lib.sh`) and scanning without gitleaks, with a notice that vendor-token formats were not checked; a payload it cannot read is denied with a reason that says to install `jq`. gitleaks missing only: the built-in passes still run, with a notice (vendor-token formats are not checked). |
-| **Outbound guard** (`outbound-guard.sh`) | The file and environment checks never use the service. For a literal credential in the command text it runs the full local `scan.sh`; still enforces. | The secret route times out after 2 s, then the local scan (4 s) and the environment pass (2 s) run. Internal deadline 9 s: **closed** (deny) for a command that names a client. | No awk, or the parser crashes: **closed** (deny). No scanner (service unreachable **and** `scan.sh` missing): a command that names a client is **denied** with "no secret scanner could run"; a by-reference deny still names its own reason and skips the scan. `jq` missing: the prefilter reads the raw payload and the fields are read with awk; an unreadable payload that names a client is denied with an install-`jq` reason. A command that names no client exits at the prefilter (about 3 ms, **open**, as it is not a network command). A parser limit (unbalanced quoting, a command over 8 KB, nesting deeper than 3) is a note plus the checks that could run, not a deny. |
-| **UserPromptSubmit** (`userpromptsubmit-guard.sh`) | No note (**open**). There is no local fallback. | The request carries `curl -m 8`; a prompt that needs longer gets no note (**open**). | `jq` missing: no note and one line on stderr (**open**; advisory by design, it never blocks or rewrites). A malformed or error answer (no `findings` list, HTTP error, non-JSON) is treated like down: no note. |
-| **MCP `scan` tool** | Returns `{"error": "guards backend unreachable ..."}`, never a false "clean". | 15 s client timeout, then the same "unreachable" error. A non-2xx answer (including 413) returns an error naming the real status. | n/a |
-| **Self-heal** (`SessionStart`) | n/a (it starts the service) | A pull is limited to 240 s and the health poll to 30 s (15 polls, 2 s apart). A pull timeout warns and carries on with the cached image; a service that never answers warns. Exit status is 0 in every case. | No Docker, or the daemon down: logs that PII and injection are unavailable, touches nothing; secrets still work through the local fallback. A missing compose file makes `up -d` fail: warning, no health poll. A failed gitleaks download or missing `jq` is a warning. |
+| **Bash output** (`combined-hook.sh`) | The scan is bounded to 6 s inside the hook's 10 s internal deadline. At expiry the output is **withheld** with a notice to produce it again. | `scan.sh` missing or failing: the output passes unchanged with a message on stderr (**open**). | The built-in scan (private keys, key-name context, session environment values) runs on the whole payload. A result with a finding is **withheld** with a reason that says to install `jq`; a clean one passes with a note that the check was partial (vendor-token formats are not checked). |
+| **MCP result** (`mcp-output-guard.sh`) | 8 s per text block inside the 20 s internal deadline. At expiry the result is **withheld**, in the shape of the result. | `scan.sh` missing: nothing is scanned (**open**). A failed scan leaves the block untouched (**open**). A text block over 512 KB is skipped silently (**open**). | As for the Bash hook: a result with a finding is **withheld** (replaced by one text block naming `jq`), a clean one passes with a note. |
+| **SendMessage** (`sendmessage-guard.sh`) | The three fields share a 9 s budget inside the 10 s internal deadline. At expiry the message is **denied**. | `scan.sh` not executable: the fields pass through unchanged (**open**). A crash of the hook is **denied**. | The built-in scan runs on the whole payload. A message with a finding is **denied** (it cannot be redacted without `jq`) with a reason that says to install `jq`; a clean one is allowed with a note. |
+| **Credential-file guard** (`credfile-guard.sh`) | Internal deadline 6 s: **closed** (deny) if the check does not finish. It does not use the scanner for the path decision. | Does not need the scanner. | The guard still decides, reading the few fields it needs with awk (**closed** for credential files as usual); if even that cannot find the tool name, the call is denied with a reason that says to install `jq`. A payload `jq` cannot parse is passed (**open**). |
+| **Publish guard** (`publish-guard.sh`) | The local scan is bounded to 15 s, and the whole hook to 25 s: **closed**, the publish is denied. | No scanner can run (`scan.sh` missing or crashed): **closed**, the publish is denied. gitleaks missing only: the built-in passes still run, with a notice (vendor-token formats are not checked). | The hook still decides, reading the few fields it needs with awk (`json-lib.sh`) and scanning without gitleaks, with a notice that vendor-token formats were not checked; a payload it cannot read is denied with a reason that says to install `jq`. |
+| **Outbound guard** (`outbound-guard.sh`) | The local scan (4 s) and the environment pass (2 s) run inside the 9 s internal deadline: **closed** (deny) for a command that names a client. | No awk, or the parser crashes: **closed** (deny). No scanner (`scan.sh` missing): a command that names a client is **denied** with "no secret scanner could run"; a by-reference deny still names its own reason and skips the scan. | The prefilter reads the raw payload and the fields are read with awk; an unreadable payload that names a client is denied with an install-`jq` reason. A command that names no client exits at the prefilter (about 3 ms, **open**, as it is not a network command). A parser limit (unbalanced quoting, a command over 8 KB, nesting deeper than 3) is a note plus the checks that could run, not a deny. |
+| **UserPromptSubmit** (`userpromptsubmit-guard.sh`) | The scan is bounded to 8 s inside the 10 s internal deadline; no note (**open**). | No note (**open**). | No note and one line on stderr (**open**; advisory by design, it never blocks or rewrites). |
+| **MCP `scan` tool** | Returns `{"error": ...}`, never a false "clean". | Returns `{"error": ...}`. | n/a |
+| **Self-heal** (`SessionStart`) | Not a guard and makes no decision. A slow download is cut by `curl`'s own limits; exit status is 0 in every case. | n/a | A missing `jq` is a warning. |
 
-### Telling the person: the degraded-service note
-
-The matrix says what each hook does. By default (`GUARDS_DEGRADED_NOTE=1`) the four hooks that call the service
-(Bash output, MCP result, SendMessage, prompt) also say so, once, instead of failing quietly or on every call.
-The note goes to the model as `additionalContext` and to the person as `systemMessage`; `guards_status` shows the
-same state (`degradation`). It is kept per session in the state directory (see
-[CONFIGURATION.md](CONFIGURATION.md#degraded-service-state)), so a second session is told for itself.
-
-| What the hook saw | What is said | When |
-|---|---|---|
-| Could not connect (refused, name not found, or a timeout before the connection) | The service could not be reached; what is still checked (secrets, locally) and what is not (PII and injection notes; for a prompt, the secret check, which has no local fallback) | Once per outage; once more when it answers again |
-| Connected but ran out of time | The service did not answer within the time limit, for this call; slowness, not an outage | The first time in a session only, never as a recovery |
-| An error answer (an HTTP error status, or a body that is not a scan result) | The service answered with an error | The first time in a session only |
-| A model axis answered `error` with the reason code `PII_UNAVAILABLE` or `INJECTION_UNAVAILABLE` (a service that started without that model, guards-unified after 0.2.18), or with `error` on three calls in a row | That check is not working; secrets and the other check still run | Once per episode; once more when it clears |
-
-`guards_status` also reads the `axes` field of the service's `GET /about` (guards-unified after 0.2.18) and lists an axis the
-service started without, with its reason code; a service that does not send `axes` is an older one and nothing changes. The
-hooks do not call `/about`: they read the axis verdicts of the scans they already make.
-
-**The breaker.** A refused connection or an unresolvable name costs a hook a millisecond, but an address that
-silently drops packets costs the whole connect timeout on every call: 1 s on the secret route of the Bash and
-MCP hooks, 2 s in the SendMessage hook, 3 s in the prompt hook. After one attempt has failed that way, later
-calls inside `GUARDS_BREAKER_SECS` (default 30) open no connection and go straight to the local scan; one call
-after the window probes, and an answer from the service closes the breaker at once. It trips only on that
-failure; a slow answer, an error status and a malformed body do not (the service is there). The Bash hook's
-background flag scan never probes. A secret is scanned locally in every case, so nothing about the secret
-decision depends on the breaker. `GUARDS_BREAKER_SECS=0` restores a connection attempt on every call.
-
-The SendMessage hook used to say "unreachable" for every failure and to repeat a full disclosure on every
-message; it now words the first note by what happened and stays silent on later messages unless it redacted a
-secret or had to cut the summary. The secret decision is the same in every row: it never depends on the state
-file, and a secret found while the service is away is still redacted.
+A failed or unsupported gitleaks install is a warning in the self-heal log; the
+scanner then runs without vendor-token formats (or with the unpatched upstream
+binary, if the patched one could not be verified).
 
 Notes on the matrix:
 
@@ -137,9 +111,8 @@ Notes on the matrix:
   A guard with nothing to say should return no decision rather than `allow`, so
   that it never masks the user's own permission flow.
 - When a scan is cut by a size cap rather than a failure (Bash output past
-  256 KB, the older path past 24 KB, SendMessage fields past 24 KB, MCP blocks
-  past 512 KB), see [`LIMITS.md`](LIMITS.md). The Bash and SendMessage hooks
-  disclose it; the MCP guard does not.
+  256 KB, MCP blocks past 512 KB), see [`LIMITS.md`](LIMITS.md). The Bash hook
+  discloses it; the MCP guard does not.
 
 ## Internal deadline versus configured timeout
 
@@ -152,18 +125,18 @@ hooks fails (they are killed, which is the fail-open).
 
 | Hook | `hooks.json` timeout | Internal deadline | Outcome at expiry or crash |
 |---|---|---|---|
-| Publish guard | 40 s | 25 s | **Deny**, with a reason that says the scan did not finish and what to do. Inner bounds: service 2 s, local scan 15 s. |
+| Publish guard | 40 s | 25 s | **Deny**, with a reason that says the scan did not finish and what to do. Inner bound: local scan 15 s. |
 | Credential-file guard | 10 s | 6 s | **Deny**, same shape. |
-| Outbound guard | 15 s | 9 s | **Deny**, with the reason and the override. Inner bounds: service 2 s, local scan 4 s, environment pass 2 s. A command that names no client never reaches the wrapper. |
-| Bash output (`combined-hook.sh`) | 15 s | 10 s | **Withhold**: stdout is replaced by a notice that the output was not checked and should be produced again; stderr is emptied. Inner bounds: service 6 s, local scan 6 s. |
+| Outbound guard | 15 s | 9 s | **Deny**, with the reason and the override. Inner bounds: local scan 4 s, environment pass 2 s. A command that names no client never reaches the wrapper. |
+| Bash output (`combined-hook.sh`) | 15 s | 10 s | **Withhold**: stdout is replaced by a notice that the output was not checked and should be produced again; stderr is emptied. Inner bound: local scan 6 s. |
 | MCP result (`mcp-output-guard.sh`) | 30 s | 20 s | **Withhold**, in the shape of the result (content array, string, or object with `content`). Shapes the hook never scans are left alone, as always. Inner bound: local scan 8 s per block. |
-| SendMessage | 15 s | 10 s | The service gets 4 s across all fields, then the local secret-only scan (the documented degrade); if even that does not finish by 9 s, or the hook crashes, **deny**. |
-| UserPromptSubmit | 15 s | 10 s | No note, nothing else (advisory, as documented). Inner bound: service 8 s. |
-| Self-heal (`SessionStart`) | 270 s | none | Not a guard and makes no decision; unchanged. |
+| SendMessage | 15 s | 10 s | The local scans of all three fields must end by 9 s; if they do not, or the hook crashes, **deny**. |
+| UserPromptSubmit | 15 s | 10 s | No note, nothing else (advisory, as documented). Inner bound: local scan 8 s. |
+| Self-heal (`SessionStart`) | 150 s | none | Not a guard and makes no decision. |
 
 Notes: a hook with nothing to say returns no decision, never an explicit allow.
-The SendMessage degrade path still returns `allow` with the updated input, as
-before, because it must carry the rewritten message. Without `timeout` on the
+The SendMessage hook returns `allow` with the updated input when it redacts,
+because it must carry the rewritten message. Without `timeout` on the
 machine (stock macOS) the lib falls back to a bash watchdog.
 
 ## Ask versus deny by permission mode
@@ -199,8 +172,9 @@ it. The threat-model entry is in guards-unified `docs/THREAT-MODEL.md`.
 ## Behavior pinned by the tests
 
 Each hook below has a test in `guards/tests/` that runs in `run-all.sh` and in
-CI, against a stub service (no real credential, container or network). The
-tests are the specification for the points listed.
+CI, with fabricated values and no network. The tests are the specification for
+the points listed. `no-service.test.sh` pins that no hook opens a connection or
+calls a network client when it scans.
 
 **SendMessage guard** (`sendmessage-guard.test.sh`)
 
@@ -208,20 +182,18 @@ tests are the specification for the points listed.
 - A secret is redacted and the hook answers `allow` with `updatedInput` and a note; it never denies.
 - `message`, `summary` and `content` are each scanned from their own text. An empty `message` does not stop `content` from being scanned.
 - `summary` is cut to 200 characters on the redaction path. A clean 300-character summary with nothing else to report produces no output, so it is not cut.
-- PII is noted and left intact by default, each type once per session unless `GUARDS_PII_NOTE_ONCE=0`; `PII_GUARD_MODE=redact` replaces it.
-- A field past `SCAN_MAX_BYTES` (default 24576): only that many bytes are sent, the rest is reattached unchanged, and the note says so. This applies even when nothing else was found.
-- Service down, or answering 200 without a `findings` list: local secret-only scan of every field, `allow`, and a note that PII scanning could not run. With no executable `scan.sh` as well, the text passes unchanged but the hook still answers `allow` (**open**).
+- With no executable `scan.sh`, the text passes unchanged (**open**). A scan that runs out of time denies the message.
 
 **UserPromptSubmit guard** (`userpromptsubmit-guard.test.sh`)
 
 - Clean prompt: no output, exit 0. Empty prompt: nothing is sent.
 - A secret adds one `additionalContext` note (`hookEventName: UserPromptSubmit`, nothing else) that does not repeat the value. The hook never blocks and never rewrites.
-- PII and injection findings in the prompt add nothing.
-- Service down, error answer, malformed answer, curl timeout, `jq` missing: no note, exit 0.
-- Length: the hook sends the prompt to the secret-only route (`/v1/scan/secret`), never the full route, and passes it to `jq` on stdin, so the operating system's per-argument limit (about 128 KB) does not apply. A 200 KB prompt is sent whole and a credential at its very end gets the note. A prompt past 900000 bytes is cut to that length so the route's 1 MiB cap is never hit; a credential in the first 900000 bytes still gets the note, one after that is not seen (**open**). A service refusal (413) or an outage gives no note (**open**).
-- Latency: the hook sends the prompt to the secret-only route with an 8 s request limit. The earlier timings (2026-10-20, guards-unified 0.2.4, one host) described a different server release and are dropped; the models cost about 0.25 s per KB per the service docs.
+- PII and injection text in the prompt adds nothing, because the plugin does not check for them.
+- A scanner that cannot run or runs out of time, and `jq` missing: no note, exit 0.
+- Length: the prompt is read from a file, so the operating system's per-argument limit (about 128 KB) does not apply. A 200 KB prompt is scanned whole and a credential at its very end gets the note. A prompt past 900000 bytes is cut to that length; a credential in the first 900000 bytes still gets the note, one after that is not seen (**open**).
+- The local scan is bounded to 8 s.
 
-**Outbound guard** (`outbound-guard.test.sh`, a throwaway HOME with fabricated credential files and ssh-keygen keys, a stub service)
+**Outbound guard** (`outbound-guard.test.sh`, a throwaway HOME with fabricated credential files and ssh-keygen keys)
 
 - Every by-reference row of the #49 probe table in each permission mode: a credential file sent as a body, upload, form field, header file, stdin redirect, pipe or `$(...)` denies; `.env`, kubeconfig and a filtered environment dump ask where a person can answer and deny elsewhere; the whole environment denies.
 - The safe forms stay silent (variable reference, `-K`, `--netrc`, `-H @file`, a payload file, stdin, `--data-raw @x`, `-o file`, `--cert/--key`), and so do commands that merely mention a client word.
@@ -229,7 +201,7 @@ tests are the specification for the points listed.
 - Literal credentials: a vendor-shaped token, a private-key header, an AWS access key id and a value from the session's own environment deny in every mode; `-u user:pw`, an `X-Api-Key` value, URL userinfo, `password=` and `--password` ask or deny by mode; a sandbox placeholder, an opaque request id and a variable reference stay silent.
 - `GUARDS_ALLOW_OUTBOUND_SECRETS=1` in the environment silences the guard; in front of a command, or after `export` in the same command, it changes nothing.
 - A deny never holds a path, a file name, file content, a value or the first 4 characters of one; it names the class and the flag, locates the match as the scanner redacts it, and names the safe forms. Every form it names has a case in `outbound-safeforms.test.sh`.
-- The prefilter: a stub `mktemp` proves a command that names no client never reaches the deadline wrapper; the service is called once for a client command, never for a by-reference deny or for `echo curl`.
+- The prefilter: a stub `mktemp` proves a command that names no client never reaches the deadline wrapper; the scanner runs once for a client command, never for a by-reference deny or for `echo curl`.
 - A hung parser is denied inside the 9 s deadline and 6 s before the 15 s timeout; a crashing parser is denied; with no scanner at all a client command is denied and a by-reference deny keeps its own reason.
 - `hooks.json` registers the hook on `Bash` with a 15 s timeout and an internal deadline of at most 70 percent of it.
 
@@ -259,13 +231,14 @@ tests are the specification for the points listed.
 - The guides state the marker scope and the defaults, and pass the scanner unchanged.
 - `check_before_publish` denies text and commits with the located, value-free explanation, allows a marked staged line, ignores an inline override, reports `inspected: false` for a command that is not a publish, and returns `{"error": ...}`, never an allow, when the hook is missing, crashes or answers garbage.
 
-**Self-heal** (`guards-selfheal.test.sh`, `docker`, `curl`, `git`, `timeout`, `sleep` stubbed)
+**Self-heal** (`guards-selfheal.test.sh`, `curl`, `git`, `gitleaks` stubbed; the patched-gitleaks download and hash check are in `gitleaks-install.test.sh`)
 
-- Service already healthy: the script still runs `docker compose pull` and `up -d` (both idempotent) and removes nothing; with an unchanged version it prints nothing on stdout.
-- Service missing: `up -d` starts it and the health poll then succeeds.
-- A version change across the pull, or a plugin commit behind upstream, produces one `SessionStart` `additionalContext` note.
-- Containers on the old ports 8730-8732 are removed. A container on `:8700` is removed only if it is a `guards-unified` image whose compose file sits under this user's plugin cache; anything else is left alone with a warning.
-- The env file is created empty with mode 600 if absent, and set back to 600 if loosened.
+- Always exits 0. With gitleaks on `PATH` it downloads nothing and, with an unchanged plugin, prints nothing on stdout.
+- It never calls `docker` or a service, and writes no container or state files.
+- No gitleaks and no network: a warning, exit 0, no crash.
+- `jq` missing: a warning, exit 0.
+- A plugin commit behind upstream produces one `SessionStart` `additionalContext` note; an equal commit produces none.
+- With the guards switched off, one notice and nothing else.
 
 ## Working with the guards as a coding agent
 

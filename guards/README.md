@@ -1,25 +1,28 @@
 # gramatr-guards — Claude Code plugin
 
-Secret, PII and prompt-injection guards for Claude Code. The plugin wires
-eight hooks and one MCP server into a session. They catch credentials in
-tool output, agent-to-agent messages, MCP results, credential files and
-outbound publishes (issues, PRs, commits).
+A secrets catcher for Claude Code. The plugin wires
+eight hooks and one MCP server into a session. They catch credentials in tool
+output, agent-to-agent messages, MCP results, credential files and outbound
+publishes (issues, PRs, commits).
 
-The detection logic lives in the
-[guards-unified](https://github.com/gramatr/guards-unified) service, one
-container that bundles the secret, PII and injection detectors behind
-`POST /v1/scan` and `POST /v1/scan/secret`. This repository is the thin
-Claude Code side: hooks, an MCP server (seven tools, three prompts, four resources), and a self-heal script that
-keeps the container running. For what changed between versions, read
-guards-unified's
+Everything runs on your machine. Every hook scans with the scanner bundled in
+this repository (`guards/vendor/secret-guard-core/scan.sh`) and the patched
+gitleaks that the SessionStart self-heal installs and hash-verifies. There is no
+service to run, no Docker, no GPU and no model token, and the hooks make no
+network connection when they scan.
+
+The plugin checks for secrets only. It does not check for personal data (PII)
+or prompt injection. `scan.sh` is a copy of `app/scan.sh` in
+[guards-unified](https://github.com/gramatr/guards-unified), kept equal by a CI
+drift check; for the scanner's own history, read guards-unified's
 [CHANGELOG.md](https://github.com/gramatr/guards-unified/blob/main/CHANGELOG.md).
-For the service's API and the secret-detection rules, read its
-[docs](https://github.com/gramatr/guards-unified/tree/main/docs) and README.
 
-**One hard rule, everything else best effort.** The only control that must be
-fast, synchronous and strict is "no secrets": secrets are redacted or blocked.
-PII and prompt-injection findings are best-effort notices; they never change
-the text. Read [`docs/LIMITS.md`](../docs/LIMITS.md) before relying on this.
+**One hard rule: no secrets.** Secrets are redacted or blocked. Read
+[`docs/LIMITS.md`](../docs/LIMITS.md) before relying on this.
+
+If you used an earlier version that ran a container or read settings such as
+`GUARDS_ENDPOINT`, see [`docs/MIGRATION.md`](../docs/MIGRATION.md). Those
+settings now do nothing.
 
 ## Documentation map
 
@@ -40,10 +43,10 @@ the text. Read [`docs/LIMITS.md`](../docs/LIMITS.md) before relying on this.
 
 | # | Event and matcher | Script | What it does |
 |---|---|---|---|
-| 1 | `SessionStart` | `bin/guards-selfheal.sh` | Starts and updates the guards-unified container; installs gitleaks if missing |
-| 2 | `PostToolUse` on `Bash` | `hooks/combined-hook.sh` | Redacts secrets in stdout and stderr; notes PII and injection |
+| 1 | `SessionStart` | `bin/guards-selfheal.sh` | Installs gitleaks if missing; warns if `jq` is missing; notes when the plugin is behind upstream |
+| 2 | `PostToolUse` on `Bash` | `hooks/combined-hook.sh` | Redacts secrets in stdout and stderr |
 | 3 | `PostToolUse` on `mcp__.*` | `hooks/mcp-output-guard.sh` | Redacts secrets in MCP tool results |
-| 4 | `PreToolUse` on `SendMessage` | `hooks/sendmessage-guard.sh` | Redacts secrets in outgoing agent-to-agent messages; notes PII |
+| 4 | `PreToolUse` on `SendMessage` | `hooks/sendmessage-guard.sh` | Redacts secrets in outgoing agent-to-agent messages |
 | 5 | `PreToolUse` on `Read\|Grep\|Bash` | `hooks/credfile-guard.sh` | Denies (or asks about) reads of credential files before any content exists |
 | 6 | `PreToolUse` on `Bash` and on MCP tools whose server segment contains `github` | `hooks/publish-guard.sh` | Denies (or asks about) publishes that carry credentials |
 | 7 | `PreToolUse` on `Bash` | `hooks/outbound-guard.sh` | Denies (or asks about) a command that would send a credential file, the whole environment or a literal credential to a remote host |
@@ -52,13 +55,11 @@ the text. Read [`docs/LIMITS.md`](../docs/LIMITS.md) before relying on this.
 Plus an MCP server (`mcp/server.py`, started with `uv run --script`) that
 exposes seven tools (`scan`, `check_before_publish` and five more for agents, listed under "Agent tools, prompts and skill" below), three prompts and four resources.
 
-Matchers, timeouts and what each hook does when the service is down are in
+Matchers, timeouts and the failure-mode matrix are in
 [`docs/HOOKS.md`](../docs/HOOKS.md).
 
 What you will see: a redacted secret is replaced by the literal marker
-`***REDACTED:SECRET***`. A PII note starts with "pii-guard flagged possible
-PII"; an injection warning starts with "injection-guard flagged this content".
-Both are prepended to the Bash output. A rewritten MCP result comes with a
+`***REDACTED:SECRET***`. A rewritten MCP result comes with a
 "guards mcp-output-guard: redacted credential material" note naming the
 detector rules, never a value.
 
@@ -67,24 +68,15 @@ detector rules, never a value.
 Prerequisites:
 
 - Claude Code with plugin support.
-- `docker` with `docker compose`, for PII and injection detection and for the
-  fast secret path. Without Docker, secret detection still works through the
-  local `scan.sh` fallback; PII and injection do not (see
-  [`docs/HOOKS.md`](../docs/HOOKS.md)).
-- `jq` and `curl`. Without `jq` the credential-file and publish guards still
+- `bash` and `jq`. Without `jq` the credential-file and publish guards still
   decide (awk reads the payload), the output and SendMessage hooks withhold or
   deny what they cannot redact and say to install `jq`, and the prompt hook is
   silent (advisory). Install it anyway: the vendor-token pass needs it too.
 - `uv`, for the MCP server (`.mcp.json` runs it with `uv run --script`).
-- `gitleaks` is optional. If it is missing, the self-heal script downloads
-  v8.30.1 for Linux or macOS (x64 or arm64), checks its SHA-256 against the
-  release checksum file, and installs it to `~/.local/bin`. Other platforms get
-  a warning and the built-in passes only.
-- A Hugging Face token whose account has accepted the Llama Prompt Guard 2
-  license (below). Only the injection model needs it. Without it, a service
-  up to v0.2.18 does not start, so PII detection is lost too; from the release
-  after v0.2.18 the service starts without the injection axis and PII keeps
-  working (below).
+- `gitleaks`. You do not need to install it. If it is missing, the self-heal
+  script downloads v8.30.1 for Linux or macOS (x64 or arm64) with `curl`, checks
+  its SHA-256 against the hashes this plugin carries, and installs it to
+  `~/.local/bin`. Other platforms get a warning and the built-in passes only.
 
 In Claude Code 2.1.275 or later, one step:
 
@@ -102,61 +94,26 @@ claude plugin install guards
 Then start (or restart) a Claude Code session; the `SessionStart` hook runs the
 self-heal automatically. To confirm the hooks are registered, use `/hooks`.
 
-### The HF_TOKEN requirement
-
-The injection finding needs a Hugging Face token that has accepted Llama
-Prompt Guard 2's gated license. Accepting someone else's license is a manual,
-per-user step, so it cannot be automated. Put `HF_TOKEN=<your token>` in
-`~/.config/gramatr-guards/injection-guard.env`. The self-heal script creates
-that file empty (mode 0600) if it is missing and warns. **Without a token a
-guards-unified service up to v0.2.18 does not start**: it loads both models at
-startup and exits if the injection model cannot be downloaded ("gated repo ...
-401"). The compose file restarts it, so it loops. While it is down, PII and
-injection detection are unavailable, and secret detection continues through
-the plugin's local fallback (`scan.sh`) with the notices described in
-[`docs/HOOKS.md`](../docs/HOOKS.md). Observed on 2026-10-21; tracked as
-gramatr/guards-coordination#93.
-
-**From the release after v0.2.18 the service starts without the injection
-axis by default** (a server setting, `GUARDS_REQUIRE_AXES`, whose default is
-`pii`; see guards-unified's `docs/CONFIGURATION.md`). Secrets and PII work;
-every scan reports injection as verdict `error` with the reason code
-`INJECTION_UNAVAILABLE`; `GET /about` lists the axis as `unavailable`. The
-plugin says so: `guards_status` lists the axis, and the two hooks that read the
-full scan (Bash output and SendMessage) name it once per session (see
-[`docs/HOOKS.md`](../docs/HOOKS.md#telling-the-person-the-degraded-service-note)).
-A shared deployment that must not roll out without the injection axis sets
-`GUARDS_REQUIRE_AXES=pii,injection` on the service, which is the earlier
-behaviour exactly.
-
 ### Stopping and uninstalling
 
-Remove the plugin from Claude Code's `/plugin` menu, then stop the containers
-it started:
-
-```
-docker compose -f <plugin dir>/docker/docker-compose.yml down   # stops guards-unified and watchtower
-```
+Remove the plugin from Claude Code's `/plugin` menu. There is nothing else to
+stop: the plugin starts no service and no container.
 
 Optional cleanup: `~/.config/gramatr-guards/`, `~/.local/share/gramatr-guards/`
-(metrics and the self-heal lock), and the downloaded `~/.local/bin/gitleaks`.
-Environment variables that disable single guards are listed in
-[`docs/CONFIGURATION.md`](../docs/CONFIGURATION.md).
+(the approve-once store, its logs and the tools' state files), and the
+downloaded `~/.local/bin/gitleaks`. Environment variables that disable single
+guards are listed in [`docs/CONFIGURATION.md`](../docs/CONFIGURATION.md).
 
 ## Architecture
 
 ### Where the work happens
 
-- **Secrets** are scanned in two places. The warm service answers
-  `POST /v1/scan/secret` (about 55 ms). The vendored `scan.sh` then runs
-  locally for the passes that need this process's environment. If the service
-  is down, too slow (2 s), too old to have the route, or returns an error, the
-  full local `scan.sh` runs instead (with gitleaks if installed). Protection
-  never depends on the service being up. The shared code is
-  `hooks/secret-scan-lib.sh`; the Bash hook (fast path), the MCP result guard
-  and the publish guard all use it.
-- **PII and injection** need the loaded models, so they exist only in the
-  service (`POST /v1/scan`). There is no local fallback for them.
+- **Secrets** are scanned locally and in process. Each hook runs the vendored
+  `scan.sh`, with gitleaks if it is installed, on this machine and in the hook's
+  own environment, so a value copied from a secret-named variable is redacted
+  too. Nothing is sent anywhere. The shared code is `hooks/secret-scan-lib.sh`;
+  the Bash hook, the MCP result guard and the publish guard all use it.
+
 - `guards/vendor/secret-guard-core/scan.sh` is a copy of
   `app/scan.sh` in guards-unified. Every change to the scanner needs a paired
   sync commit here, and CI enforces it: the `scan-sh-drift` job
@@ -185,84 +142,27 @@ value that does not match a tool's schema is silently ignored. A rewrite hook
 there would look protected and leak. The credential-file guard denies the read
 up front instead; other content those tools return is unscanned.
 
-### The Docker stack
-
-`docker/docker-compose.yml` runs two services:
-
-- `guards-unified`: image `ghcr.io/gramatr/guards-unified:cpu`, published on
-  `127.0.0.1:8700` only, 4 GB memory limit, 16 CPUs ceiling, metrics volume at
-  `~/.local/share/gramatr-guards/metrics`, `HF_TOKEN` from the env file above.
-- `watchtower` (pinned `nickfedor/watchtower:1.23.1`): polls the registry every
-  5 minutes and swaps in a newer `guards-unified` image without a Claude Code
-  restart. It is scoped by label to the `guards-unified` container. It needs
-  `/var/run/docker.sock`, which is root-equivalent on the host; the trust
-  boundary is "this pinned image is maintained". The floating `:cpu` tag means
-  a published image reaches your machine within minutes. To pin a version,
-  change the tag and remove the watchtower service.
-
-The loopback-only publish line is deliberate; read
-[`docker/SERVER-SIDE.md`](docker/SERVER-SIDE.md) before changing it. The
-service has no authentication and receives raw tool output, so never expose it.
-
-The metrics volume holds one JSON line per finding (timestamp, type, verdict,
-reason code), never the scanned text, and is never transmitted. The writer is
-the server, not the hooks.
-
-`vendor/secret-guard-core/{Dockerfile,server.py}` is a standalone gitleaks
-wrapper image. It is **not** part of the running stack; CI builds it only to run
-the redaction regression test inside it and to scan it.
-
 ### What the self-heal does on every session start
 
 `bin/guards-selfheal.sh` is idempotent and always exits 0. It installs gitleaks
-if missing; compares the installed plugin commit with `main` (a note appears in
-the session if it is behind); and, if Docker is usable, takes a lock, creates
-the env file and the metrics directory (mode 0700 when your uid is 1000, the
-container's uid; 0700 plus an ACL entry for uid 1000 when `setfacl` exists; else
-0777 with a warning, so the container's non-root user can write), removes only provably stale containers holding port
-8700 (an image of this project whose compose file lives under the plugin
-cache), pulls the image (240 s limit), runs `docker compose up -d` and polls
-`/health` for up to 30 s. A version change of the running image is reported to
-the session. The hook's own timeout is 270 s. An unmanaged container that
-holds port 8700 is deliberately not removed; clean it up by hand.
+if missing (downloaded with `curl`, hash-verified); warns if `jq` is missing;
+and compares the installed plugin commit with `main` (a note appears in the
+session if it is behind). It starts nothing and manages no container.
 
 ## What each guard does
 
 ### Bash output (PostToolUse): `combined-hook.sh`
 
-Runs after every Bash call. stdout and stderr are scanned separately. Secrets
-are redacted. PII and injection are noted without changing the text; by default
-each PII type is named once per session, and `GUARDS_PII_IGNORE_ENTITIES` filters
-the note (see [`docs/CONFIGURATION.md`](../docs/CONFIGURATION.md)). Only the
-Bash output shape `{stdout, stderr, interrupted, isImage}` is rewritten.
+Runs after every Bash call. stdout and stderr are scanned separately and
+secrets are redacted. Only the Bash output shape
+`{stdout, stderr, interrupted, isImage}` is rewritten.
 
-The default path (`GUARDS_FAST_BASH=1`) does two things at once:
-
-1. **Secrets, always and fast.** Up to `SECRET_MAX_BYTES` (256 KB) go through
-   the secret-scan library. Bytes past the cap are not scanned; a warning is
-   prepended and the remainder is returned unchanged.
-2. **PII and injection flags, best effort.** Only the first `FLAG_MAX_BYTES`
-   (2 KB) are sent to the full `POST /v1/scan`, in parallel with the secret
-   scan. The wait budget is `FLAG_BUDGET` seconds, by default
-   `0.25 + 0.3 * KB` (0.85 s for 2 KB). A late or failed answer is dropped
-   without notice. An injection warning is shown only for a "malicious" verdict
-   scoring at least `INJECTION_MIN_SCORE` (0.95).
-
-The models cost roughly 0.25 s per KB (the figure the server documents) and are
-not made faster by parallel requests, which is why they see a prefix only. With
-flags on, the hook is not always under one second (see [`docs/LIMITS.md`](../docs/LIMITS.md)).
-`FLAG_MAX_BYTES` and `FLAG_BUDGET` are read by this hook, not by the server.
-
-`GUARDS_FAST_BASH=0` and `PII_GUARD_MODE=redact` select the older single-call
-path: the first `SCAN_MAX_BYTES` (24 KB) go to `/v1/scan`, and PII is replaced
-too (`redact`). The old path is also the fallback if the library or every
-scanner is unavailable.
-
-PII is noted, not redacted, by default. The choice dates from when the PII model
-produced false positives on engineering output (a tool name tagged as a person,
-a git remote tagged as an email address, a timestamp tagged as a phone number);
-the server's default entity set has since been narrowed (v0.2.10), so none of
-the three occurs with the defaults. Secrets are always redacted.
+Up to `SECRET_MAX_BYTES` (256 KB) of each stream go through the secret-scan
+library. Bytes past the cap are not scanned; a warning is prepended and the
+remainder is returned unchanged. If the scanner cannot run, the output is
+passed through unscanned and the hook says so on stderr. The scan has a time
+limit; see [`docs/LIMITS.md`](../docs/LIMITS.md) for how long a large output
+takes.
 
 ### MCP result guard (PostToolUse): `mcp-output-guard.sh`
 
@@ -272,8 +172,8 @@ deliberately conservative. It rewrites only recognised shapes and returns the
 same shape: an array of `{"type":"text","text":...}` blocks, an object with
 such a `content` array (other fields preserved), or a bare string. Images,
 resources and unknown wrappers pass through untouched. Each text block is
-scanned on its own, using the same secret-scan library as the Bash hook
-(service first, local `scan.sh` otherwise). It fails open on any error.
+scanned on its own, using the same secret-scan library as the Bash hook. It
+fails open on any error.
 
 - A text block larger than `MCP_GUARD_MAX_BYTES` (512 KB) is skipped silently
   and arrives unredacted.
@@ -296,20 +196,15 @@ protects what leaves the session.
 
 - `message`, `summary` and `content` are each scanned independently (they are
   not copies of each other; `content` is a truncated preview and `summary` is
-  limited to 200 characters). Each scan covers the first `SCAN_MAX_BYTES`
-  (24 KB) of a field, and the hook says so when it truncated what it scanned.
-  After redaction, `summary` is cut to 200 characters.
-- Secrets are redacted. PII is noted in `additionalContext` and left in place
-  by default (a type is named once per session unless `GUARDS_PII_NOTE_ONCE=0`);
-  `PII_GUARD_MODE=redact` replaces it. Injection findings are
-  ignored on purpose: the sending agent wrote the message.
+  limited to 200 characters). After redaction, `summary` is cut to 200
+  characters.
+- Secrets are redacted. Nothing else is checked: the sending agent wrote the
+  message.
 - It returns `permissionDecision: "allow"` together with `updatedInput` and
-  `additionalContext` only when something changed (a secret, PII, or a
-  truncated summary); otherwise it exits silently.
-- **When the service is unreachable it degrades, it does not block.** Each field
-  gets a local secret-only scan, and the hook returns `allow` with the updated
-  input and a note that PII scanning was unavailable. In this branch the hook
-  returns `allow` even when nothing was found.
+  `additionalContext` only when something changed (a secret or a truncated
+  summary); otherwise it exits silently.
+- Failure behaviour (scanner missing, timeout, no `jq`) is in the matrix in
+  [`docs/HOOKS.md`](../docs/HOOKS.md).
 - It is tested by `guards/tests/sendmessage-guard.test.sh`, which runs in CI
   (also under the macOS bash 3.2 job). To check the redaction path by hand
   without sending anything, build a fake value at run time and pipe a crafted
@@ -339,11 +234,9 @@ because blocking every prompt that tripped a detector was judged too costly.
 The note is written as a statement of fact rather than an instruction, so it
 does not look like injected text.
 
-Only the secret finding is used. PII and injection are ignored (it is your own
-data and your own instruction). The hook sends the prompt to the secret-only
-route (`/v1/scan/secret`, 8 s limit, no models), cut at 900000 bytes, so a
-credential anywhere in a long prompt is found. With the service down, or for a
-prompt the service refuses, no note appears. It has no local fallback.
+Only secrets are looked for. The hook scans the prompt locally, cut at 900000
+bytes, so a credential anywhere in a long prompt is found. If the scanner
+cannot run, no note appears.
 
 ### Credential-file guard (PreToolUse): `credfile-guard.sh`
 
@@ -464,7 +357,7 @@ Where (first 2 of 2; each line is shown as the scanner redacts it, the value its
 |---|---|---|
 | Sure thing: a private key, a vendor token format gitleaks recognises, a value from this session's own environment, a base64-wrapped secret | deny | deny |
 | Ambiguous match from a key name or URL shape (secret-word lead-in, URL password, auth or cookie header, CLI password flag, `.netrc`/`.pgpass`, k8s or JSON name/value pair, Azure/gcloud/bcrypt shapes, generic API key) | **ask** (rule names, no value) | **deny** |
-| No scanner could run (service unreachable and `scan.sh` missing or failed) | deny | deny |
+| No scanner could run (`scan.sh` missing or failed) | deny | deny |
 
 Why deny where no person is present: in `auto` mode Claude Code resolves an
 `ask` without a person, and an `ask` was seen to let a command carrying a fake
@@ -577,15 +470,16 @@ not seen. Details: [`docs/HOOKS.md`](../docs/HOOKS.md),
 
 The server is named `guards`. It exposes:
 
-- **`scan(text)`**, for any MCP-capable caller. It posts to
-  `POST {GUARDS_ENDPOINT}/v1/scan` (15 s limit) and returns the service's JSON:
-  a finding each for `secret`, `pii` and `injection`, plus `redacted_text`
-  (secrets and then PII redacted; injection never alters text). If the service
-  is unreachable it returns `{"error": ...}` instead of a false "clean": a
-  caller that explicitly asked for a scan should not be told something is clean
-  when it was never checked. Scanning a secret with this tool returns the secret
-  inside the finding's `detail`; the MCP result guard redacts that on the way
-  back because the tool is not in the default skip list.
+- **`scan(text)`**, for any MCP-capable caller. It runs the bundled scanner on
+  this machine (nothing is sent anywhere) and returns a single `secret` finding
+  (`verdict` `found` or `clean`, with the detector rule codes) plus
+  `redacted_text`. Texts over 512 KB are refused. If the scanner cannot run it
+  returns `{"error": ...}` instead of a false "clean": a caller that explicitly
+  asked for a scan should not be told something is clean when it was never
+  checked. A "clean" answer says nothing about PII or prompt injection, which
+  are not checked. Scanning a secret with this tool returns the secret inside
+  the finding's `detail`; the MCP result guard redacts that on the way back
+  because the tool is not in the default skip list.
 - **`check_before_publish(text_or_command, cwd="", kind="auto")`**, which runs
   `hooks/publish-guard.sh` itself, offline, on a would-be command, body or
   message (permission mode `auto`, so the answer is the strict one) and returns
@@ -594,15 +488,14 @@ The server is named `guards`. It exposes:
   the guard does not inspect (not a publish) is `allow` with `inspected: false`.
   If the check cannot run (hook missing, crashed, timed out) the result is
   `{"error": ...}`, never an allow. `GUARDS_ALLOW_PUBLISH_SECRETS` in the
-  server's environment is ignored (and mentioned). The tool talks to the
-  service only through the hook, which falls back to the local scanner.
+  server's environment is ignored (and mentioned).
 - **Instructions** (about 150 words): what the guards do, the three rules an
   agent must follow, and where to look. MCP clients add server instructions to
   the agent's system prompt, so this is the channel that reaches the agent.
 - **Resources** `guards://guide/publishing`, `guards://guide/false-positives`,
   `guards://guide/hooks` and `guards://guide/diagnosing-a-block`.
 
-Tests: `guards/tests/mcp-server.test.py` (HTTP client stubbed for `scan`; the
+Tests: `guards/tests/mcp-server.test.py` (the `scan` tool; the
 `check_before_publish` tests run the real hook in throwaway repositories; one
 test starts the server over stdio and reads the instructions and resources as a
 client would).
@@ -681,7 +574,7 @@ before it is returned). None of them disables, bypasses or weakens a guard; the
 |---|---|
 | `explain_block(message)` | Diagnosis and next steps for a guard deny or ask message (or decision JSON): guard, rules, and each located source (command text, named file, staged diff with file and line), with the remedy that fits the source. |
 | `prepare_publication(kind, title, body)` | Writes commit-message, pr-body or issue-body text to a 0600 file under the state directory, scans it, lists the lines the scanner would redact (shown redacted), and returns the command (`git commit -F`, `gh pr create --body-file`, `gh issue create --body-file`). A file with findings holds the redacted text only. |
-| `guards_status()` | Registered hooks, plugin and service versions, whether the service answers, the permission-mode rules, environment overrides that switch a guard off, and degraded modes (no `jq`, no `gitleaks`, service down). |
+| `guards_status()` | Registered hooks, plugin version, the permission-mode rules, environment overrides that switch a guard off, and degraded modes (no `jq`, no `gitleaks`, scanner missing). |
 | `mark_synthetic(path, lines, reason)` | Appends `guards:synthetic` with the right comment syntax for the file type. Refuses lines shaped like a real credential (PEM header, AKIA/ASIA id, `ghp_`/`gho_`/`github_pat_`, `xox*-`, `sk-`, JWT, 40+ character base64), an empty reason, paths outside the cwd's git repo, and file types with no comment syntax. |
 | `report_false_positive(rule, redacted_line, context)` | Writes a value-free JSON report under the state directory and returns its path and a line for the user to forward (please do not paste it into a public issue). Refuses input that does not look redacted. |
 
@@ -690,32 +583,17 @@ skill `skills/guards-for-agents/SKILL.md` carries the same rules and triggers
 when an agent hits a block, writes fixtures, or writes commit, PR or issue text.
 Files written by the tools live in `$GUARDS_STATE_DIR` (default
 `$XDG_DATA_HOME/gramatr-guards`, else `~/.local/share/gramatr-guards`). The
-once-per-session PII note state is a different default for the same variable:
-`${XDG_STATE_HOME:-~/.local/state}/gramatr-guards/pii-notes`. Tests: `guards/tests/mcp-tools.test.py`.
+Tests: `guards/tests/mcp-tools.test.py`.
 
 ## Verified live
 
-Two sessions checked the real behaviour instead of assuming it.
-
-Secret redaction across every hooked surface (2026-10-19), with the service up
-and with the container stopped to force each fallback:
-
-| Surface | Service up | Service stopped |
-|---|---|---|
-| `PostToolUse:Bash` | Redacted | Still redacted, through the local `scan.sh` |
-| `PreToolUse:SendMessage` | Redacted | Still redacted, the reason names the local-only fallback |
-| `UserPromptSubmit` | **Not redacted: reaches the model as typed, by design** | No note at all |
-
-The marketplace install flow (`claude plugin marketplace add ...`,
-`claude plugin install guards`) was run end to end: the hook ran with
-`${CLAUDE_PLUGIN_ROOT}` resolved, the self-heal started the container, and the
-`scan` tool returned a secret finding and a PII finding for a crafted string.
-The self-heal's measured run time when the container was already up was about
-0.5 s.
-
-The credential-file guard, the publish guard (including the `auto`-mode deny)
-and the MCP result guard were each verified live as well. Nothing here is a
-substitute for running the test suites; see the next section.
+The credential-file guard, the publish guard (including the `auto`-mode deny),
+the MCP result guard and the marketplace install flow were each checked in real
+Claude Code sessions during 0.2.x, when the plugin still used a service. The
+`UserPromptSubmit` hook was checked too: the prompt is not redacted and reaches
+the model as typed, by design. The 0.3.0 scan path is local only and is covered
+by the test suites; nothing here is a substitute for running them. See the next
+section.
 
 ## Tests
 
@@ -724,53 +602,32 @@ bash guards/tests/run-all.sh
 ```
 
 This runs every suite twice, once with gitleaks hidden from `PATH` (what CI
-sees) and once with it visible, and once inside the built scanner image if
-Docker is usable. Suites cover the credential-file guard, the publish guard,
-the fast secret path, the Bash hook, the MCP result guard and `scan.sh`
-redaction, `sendmessage-guard.sh`, `userpromptsubmit-guard.sh`, `guards-selfheal.sh`,
-the `scan` tool in `mcp/server.py` (`mcp-server.test.py`) and the agent tools in
-`mcp/guards_tools.py` (`mcp-tools.test.py`). All of them run in CI.
-
-## Server-side or hosted deployment
-
-**Not enabled by anything in this repo.** If you consider running the service
-reachable over a network, even inside your own boundary, read
-[`docker/SERVER-SIDE.md`](docker/SERVER-SIDE.md) first. Setting
-`GUARDS_ENDPOINT` to a remote URL sends raw tool output, which can contain the
-secrets you are trying to protect, to that host.
+sees) and once with it visible. Suites cover the credential-file guard, the
+publish guard, the secret-scan library, the Bash hook, the MCP result guard and
+`scan.sh` redaction, `sendmessage-guard.sh`, `userpromptsubmit-guard.sh`,
+`guards-selfheal.sh`, the `scan` tool in `mcp/server.py` (`mcp-server.test.py`)
+and the agent tools in `mcp/guards_tools.py` (`mcp-tools.test.py`).
+`no-service.test.sh` checks that the hooks make no network connection while
+scanning. All of them run in CI.
 
 ## Versioning
 
-This plugin and the guards-unified service are one product shipped as two
-packages, so **they carry the same version and the same tag**, cut together:
-`vX.Y.Z` on both repositories. The version is in the `VERSION` file at the root
-of this repository. Plugin installs track `main` and are identified by commit
-(that is what `/plugin` shows), so the tag here is a label; a CI check
+The version is in the `VERSION` file at the root of this repository. Plugin
+installs track `main` and are identified by commit (that is what `/plugin`
+shows), so the tag here is a label; a CI check
 (`.github/workflows/tag-check.yml`) fails if a pushed tag does not equal
 `VERSION`. A tag also gets a GitHub Release page, created by CI
-(`.github/workflows/release.yml`), that points at the matching guards-unified
-release, where the scan reports, SBOMs and test counts are attached. Before tagging
-a release, confirm `VERSION` is the same in both repositories. The release recipe is in guards-unified's
+(`.github/workflows/release.yml`). This plugin and guards-unified have shared one
+version number so far; the release recipe is in guards-unified's
 [`docs/RELEASING.md`](https://github.com/gramatr/guards-unified/blob/main/docs/RELEASING.md).
 
 ## Why this exists
 
-Built after a real session-long pattern: secrets and PII surfacing in raw Bash
-tool output. The guards redact and classify, rather than only logging, and are
-bundled so they are one plugin install away.
+Built after a real session-long pattern: secrets surfacing in raw Bash tool
+output. The guards redact rather than only log, and are bundled so they are one
+plugin install away.
 
 ## License
 
-MIT for this repository's own code; see `LICENSE`. This repository never
-bundles or ships model weights; it is a thin hook and MCP client for the
-guards-unified API on port 8700.
-
-**guards-unified** (the backend these hooks call) loads
-`meta-llama/Llama-Prompt-Guard-2-86M` for the injection axis, which carries its
-own redistribution obligations under Meta's Llama 4 Community License ("Built
-with Llama" attribution, a NOTICE file, a bundled copy of the license text).
-That obligation belongs to, and is satisfied in, guards-unified's repository
-(`LICENSE`, `NOTICE`, `THIRD_PARTY_LICENSES/`, and its runtime `GET /about`
-endpoint), not duplicated here. If you redistribute a build of this plugin
-together with a pre-pulled guards-unified image, you inherit that obligation
-directly; see guards-unified's README for what is required.
+MIT for this repository's own code; see `LICENSE`. This repository does not
+bundle or ship any model weights, and no model is needed.
