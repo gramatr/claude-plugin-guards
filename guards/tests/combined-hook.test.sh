@@ -21,10 +21,23 @@ unset GUARDS_DISABLE
 # sets it (2): the same checks pass at 1 on a real Mac, and correctness is asserted regardless.
 BF="${GUARDS_TEST_BUDGET_FACTOR:-1}"
 
-# A hang must fail in about two minutes, not when the CI job times out: a watchdog ends this script.
-( sleep "${GUARDS_TEST_TIMEOUT:-120}" >/dev/null 2>&1; echo "FAIL: combined-hook suite did not finish in ${GUARDS_TEST_TIMEOUT:-120} s (hung)"; kill -TERM $$ 2>/dev/null ) &
+# A hang must fail in about two minutes, not when the CI job times out: a watchdog ends this script. The watchdog
+# polls once a second and leaves quietly when the suite is done (a flag file) or its parent is gone; killing its
+# `sleep` instead made it carry on and print a false "hung" failure on every normal run.
+PARENT=$$; DONE_FLAG="${TMPDIR:-/tmp}/combined-hook-test-done.$$"; rm -f "$DONE_FLAG"
+(
+  n=0
+  while [ "$n" -lt "${GUARDS_TEST_TIMEOUT:-120}" ]; do
+    sleep 1
+    [ -e "$DONE_FLAG" ] && exit 0
+    kill -0 "$PARENT" 2>/dev/null || exit 0
+    n=$((n + 1))
+  done
+  echo "FAIL: combined-hook suite did not finish in ${GUARDS_TEST_TIMEOUT:-120} s (hung)"
+  kill -TERM "$PARENT" 2>/dev/null
+) >&2 &
 WATCHDOG=$!; disown "$WATCHDOG" 2>/dev/null || true
-trap 'pkill -P "$WATCHDOG" 2>/dev/null; kill "$WATCHDOG" 2>/dev/null; rm -rf "$T"' EXIT
+trap ': > "$DONE_FLAG"; kill "$WATCHDOG" 2>/dev/null; rm -rf "$T" "$DONE_FLAG"' EXIT
 
 pass=0 fail=0
 ok() { pass=$((pass + 1)); }

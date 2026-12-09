@@ -33,11 +33,11 @@ secret_scan() {
   : > "$loc"
 
   [ -f "$SECRET_SCAN" ] || return 1
-  # LC_ALL=C: scan.sh works on one big string with =~ and ${x:i:n}; bash 3.2 (macOS) handles every
-  # such operation in multibyte mode, character by character, and a 190 KB output took ~10 s under a
-  # UTF-8 locale against ~2.5 s in C. Redaction works on whole matches, so a match never splits a
-  # multibyte character, and invalid bytes no longer make a regex fail to match.
-  LC_ALL=C SECRET_GUARD_ENV_VALUES=1 SECRET_GUARD_FINDINGS_JSON="$loc" \
+  # The scan runs under the session's own locale on purpose. LC_ALL=C is faster on bash 3.2 (macOS), but it
+  # leaves quoted values unredacted when a multibyte delimiter such as U+3000 sits after the = sign (96 shapes in a
+  # 1,152-case comparison against UTF-8). Speed is not worth a secret in the output; a scan that runs out of time
+  # withholds the output instead (see deadline-lib.sh).
+  SECRET_GUARD_ENV_VALUES=1 SECRET_GUARD_FINDINGS_JSON="$loc" \
     ss_timeout "${SS_LOCAL_TIMEOUT:-30}" bash "$SECRET_SCAN" < "$in" > "$SS_OUT" 2>"$w/ss.err" || {
       case $? in 124|137) SS_TIMED_OUT=1 ;; esac
       return 1
