@@ -12,6 +12,8 @@
 
 set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=guards/tests/utf8-locale.sh
+. "$HERE/utf8-locale.sh"
 HOOK="${GUARDS_TEST_HOOKS_DIR:-$HERE/../hooks}/combined-hook.sh"
 T="$(mktemp -d)"
 export HOME="$T/home"; mkdir -p "$HOME"
@@ -107,9 +109,13 @@ done
 echo "timing: bash ${BASH_VERSION%%[( ]*} (hook shell: $(bash -c 'echo ${BASH_VERSION%%[( ]*}')) LANG=${LANG:-} LC_ALL=${LC_ALL:-}; 190 KB hook, best of up to three: ${MS} ms (budget $((3000 * BF)) ms)"
 [ "$MS" -le $((3000 * BF)) ] && ok || bad "190 KB output took ${MS} ms (budget $((3000 * BF)), best of three)"
 
-# 5b. the scan runs in the C locale (speed under bash 3.2): a secret next to multibyte text is still redacted,
-# whatever the session's locale, and the multibyte text itself comes back intact
-for loc in C.UTF-8 en_US.UTF-8 C; do
+# 5b. a secret next to multibyte text is still redacted and the text comes back intact, under a real UTF-8 locale
+# (found at run time: macOS has no C.UTF-8) and under C
+require_utf8_locale; have_utf8=$?
+[ "$have_utf8" = 1 ] && bad "a working UTF-8 locale is available on CI"
+locs=(C)
+[ "$have_utf8" = 0 ] && locs=("$UTF8_LOCALE" C)
+for loc in "${locs[@]}"; do
   out="$(hook "日本語のログ ünïcödé 🔑 DB_PASSWORD=$VAL 終わり" "" "LANG=$loc" "LC_ALL=$loc")"
   so="$(field "$out" stdout)"
   [[ -n "$so" && "$so" != *"$VAL"* && "$so" == *"日本語のログ ünïcödé 🔑 DB_PASSWORD="*"終わり" ]] && ok || bad "secret next to multibyte text redacted, text intact (locale $loc): ${so:0:90}"
