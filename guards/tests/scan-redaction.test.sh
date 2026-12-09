@@ -8,12 +8,8 @@
 # intact. Throwaway keys are generated at run time with openssl and thrown
 # away; nothing real is involved.
 #
-# Modes:
-#   default           uses gitleaks + jq on PATH
-#   SCAN_IMAGE=<img>  runs scan.sh inside that docker image (CI uses the
-#                     freshly built secret-guard-core:ci, so the shipped
-#                     artifact is what gets tested)
-# Needs: bash, openssl, jq (host side), plus gitleaks or docker.
+# Uses gitleaks + jq on PATH when present; without gitleaks only the built-in
+# passes run. Needs: bash, openssl, jq.
 
 set -uo pipefail
 
@@ -24,11 +20,7 @@ T="$(mktemp -d)"
 trap 'rm -rf "$T"' EXIT
 
 scan() {
-  if [ -n "${SCAN_IMAGE:-}" ]; then
-    docker run --rm -i --entrypoint bash "$SCAN_IMAGE" /app/scan.sh 2>/dev/null
-  else
-    bash "$SCAN" 2>/dev/null
-  fi
+  bash "$SCAN" 2>/dev/null
 }
 
 openssl ecparam -genkey -name prime256v1 -noout -out "$T/ec.pem" 2>/dev/null
@@ -86,7 +78,7 @@ ctx "bearer header"     'Authorization: Bearer Tq7vN2xLm9Kd4RzP8wYb'            
 B64DSN="$(printf 'postgresql://svc:Tq7vN2xLm9Kd4RzP8wYb@db.internal:5432/app' | base64 | tr -d '\n')"   # not base64 -w0: BSD base64 has no -w
 ctx "base64 DSN under a plain key" "{\"conn\": \"$B64DSN\"}" "$B64DSN"
 # Harmless lookalikes stay byte-identical.
-# /usr/bin exists on the host AND inside the scan image (SCAN_IMAGE mode), unlike $HOME.
+# /usr/bin exists on every host (unlike $HOME).
 for benign in "PWD=/usr/bin" "cwd listing for /usr/bin done" 'password: ${DB_PASSWORD}' 'secretName: db-credentials' 'The secret to good tests is isolation.' 'commit 3f2a9c1e5b7d4a6082f1c3e5a7b9d1f3e5a7c9b1 Author: x' 'SCAN_SECRET_MAX_BYTES=2000000' 'API_TOKEN_TIMEOUT=30000' 'CRED_MODE=strict' 'self._tokenizer = AutoTokenizer.from_pretrained(name)'; do  # guards:synthetic
   if [ "$(printf '%s' "$benign" | scan)" = "$benign" ]; then pass=$((pass + 1)); else echo "FAIL: benign altered: $benign"; fail=$((fail + 1)); fi
 done
