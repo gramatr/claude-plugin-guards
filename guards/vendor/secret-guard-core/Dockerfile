@@ -29,7 +29,7 @@ RUN go get github.com/klauspost/compress@v1.18.7 golang.org/x/crypto@v0.56.0 gol
     && go mod tidy \
     && CGO_ENABLED=0 go build -trimpath -ldflags "-s -w -X github.com/zricethezav/gitleaks/v8/version.Version=${GITLEAKS_VERSION}" -o /usr/bin/gitleaks .
 
-FROM python:3.12-slim@sha256:a0f57064cbdcd6285fa45f51237ab0b35ea8ebaed06a1f5973e89e19dfb86704
+FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 COPY --from=gitleaks /usr/bin/gitleaks /usr/bin/gitleaks
 RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends jq bash \
     && rm -rf /var/lib/apt/lists/*
