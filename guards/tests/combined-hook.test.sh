@@ -14,13 +14,17 @@ set -uo pipefail
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 HOOK="${GUARDS_TEST_HOOKS_DIR:-$HERE/../hooks}/combined-hook.sh"
 T="$(mktemp -d)"
-trap 'rm -rf "$T"' EXIT
 export HOME="$T/home"; mkdir -p "$HOME"
 unset GUARDS_DISABLE
 
 # Timing budgets are multiplied by GUARDS_TEST_BUDGET_FACTOR (default 1). Only the shared macOS CI runner
 # sets it (2): the same checks pass at 1 on a real Mac, and correctness is asserted regardless.
 BF="${GUARDS_TEST_BUDGET_FACTOR:-1}"
+
+# A hang must fail in about two minutes, not when the CI job times out: a watchdog ends this script.
+( sleep "${GUARDS_TEST_TIMEOUT:-120}" >/dev/null 2>&1; echo "FAIL: combined-hook suite did not finish in ${GUARDS_TEST_TIMEOUT:-120} s (hung)"; kill -TERM $$ 2>/dev/null ) &
+WATCHDOG=$!; disown "$WATCHDOG" 2>/dev/null || true
+trap 'pkill -P "$WATCHDOG" 2>/dev/null; kill "$WATCHDOG" 2>/dev/null; rm -rf "$T"' EXIT
 
 pass=0 fail=0
 ok() { pass=$((pass + 1)); }
@@ -86,10 +90,8 @@ for _ in 1 2; do
   hook "${big}$SEC" "" > /dev/null; again="$(cat "$T/ms")"
   [ "$again" -lt "$MS" ] && MS="$again"
 done
-# Say where the time goes, so a slow runner can be read from the log (bash version, locale, scan alone, whole hook).
-echo "timing: bash ${BASH_VERSION%%[( ]*} (hook shell: $(bash -c 'echo ${BASH_VERSION%%[( ]*}')) LANG=${LANG:-} LC_ALL=${LC_ALL:-}; whole hook best-of-three ${MS} ms; scan alone $(
-  s0=$(now_ms); printf '%s' "${big}$SEC" | LC_ALL=C bash "$HERE/../vendor/secret-guard-core/scan.sh" >/dev/null 2>&1; echo $(( $(now_ms) - s0 )) ) ms (C) / $(
-  s0=$(now_ms); printf '%s' "${big}$SEC" | bash "$HERE/../vendor/secret-guard-core/scan.sh" >/dev/null 2>&1; echo $(( $(now_ms) - s0 )) ) ms (session locale); budget $((3000 * BF)) ms"
+# Say where the time goes, so a slow runner can be read from the log.
+echo "timing: bash ${BASH_VERSION%%[( ]*} (hook shell: $(bash -c 'echo ${BASH_VERSION%%[( ]*}')) LANG=${LANG:-} LC_ALL=${LC_ALL:-}; 190 KB hook, best of up to three: ${MS} ms (budget $((3000 * BF)) ms)"
 [ "$MS" -le $((3000 * BF)) ] && ok || bad "190 KB output took ${MS} ms (budget $((3000 * BF)), best of three)"
 
 # 5b. the scan runs in the C locale (speed under bash 3.2): a secret next to multibyte text is still redacted,

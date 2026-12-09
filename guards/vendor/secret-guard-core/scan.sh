@@ -410,7 +410,7 @@ ctx_code_shape() {
 # check below.
 ctx_redact_one() {
   local re="$1" pi="$2" vi="$3" si="$4" ki="$5" rule="$6" qg="${7:-}"
-  local rest="$CTX_TEXT" out="" m pre pfx val sfx key tmp sent lead cb
+  local rest="$CTX_TEXT" out="" m pre pfx val sfx key tmp sent lead cb pos
   # A sentinel byte that does not occur in the text, so the matched span can
   # be located without a leading-glob pattern (see below).
   for sent in $'\x01' $'\x02' $'\x03' $'\x04'; do
@@ -428,8 +428,24 @@ ctx_redact_one() {
     # redaction quadratic in input size (1 MB with one secret: 447 s, past
     # the service's 15 s timeout, i.e. a fail-open). Replacing the first
     # literal occurrence with a sentinel is linear.
-    tmp="${rest/"$m"/$sent}"
-    pre="${tmp%%"$sent"*}"
+    # On a big text under bash 3.2 even this is quadratic when the match starts with a common character: every
+    # occurrence of that character starts a comparison that costs time in proportion to the rest of the text
+    # (a key glued to the end of 190 KB of log lines, "sevenDB_PASSWORD=...": over a minute). So for a big text one
+    # awk pass finds the offset of the first occurrence instead; the answer is checked against the text and the
+    # substitution above is the fallback whenever it is not exactly right (other locale, awk missing).
+    pos=-1
+    if [ "${#rest}" -gt 16384 ]; then
+      pos="$(printf '%s' "$rest" | CTX_M="$m" LC_ALL=C awk 'BEGIN { RS = "\001"; m = ENVIRON["CTX_M"] } { print index($0, m) - 1; exit }' 2>/dev/null)" || pos=-1
+      case "$pos" in ''|*[!0-9]*) pos=-1 ;; esac
+      if [ "$pos" -ge 0 ] && [ "${rest:$pos:${#m}}" != "$m" ]; then pos=-1; fi
+    fi
+    if [ "$pos" -ge 0 ]; then
+      pre="${rest:0:$pos}"
+      tmp="${pre}${sent}${rest:$((pos + ${#m}))}"
+    else
+      tmp="${rest/"$m"/$sent}"
+      pre="${tmp%%"$sent"*}"
+    fi
     out+="$pre"
     # Prose that wraps a key word in quotes WITH its colon ("token:" or
     # 'password:') ends the key's own quote right where a quoted value would
