@@ -186,11 +186,29 @@ jobs:
           GUARDS_TEST_BUDGET_FACTOR: "2"  # shared runner; the timing budgets pass at 1 on a real Mac
         run: |
           /bin/bash --version | head -1
+          # A suite once hung here for the whole job timeout with no output (twice in a row on one commit, never
+          # reproduced in 10 runs of the same step on a throwaway branch). Past 17 minutes (the whole list takes
+          # 5 to 11) say what is running and who holds which pipe, kill it, and let the step fail instead of hanging.
+          (
+            start=$(date +%s)
+            while :; do
+              sleep 20
+              ps -axo pid,ppid,pgid,stat,etime,pcpu,command | grep -E "guards/|bash|sleep|gitleaks|python|jq" | grep -vE "grep|ps -axo" > "$RUNNER_TEMP/lab.ps"
+              if [ $(( $(date +%s) - start )) -ge 1020 ]; then
+                echo "::error::hooks-macos still running after 17 minutes; process table at $(date +%T) follows"
+                cat "$RUNNER_TEMP/lab.ps"
+                for p in $(pgrep -f "guards/" || true); do echo "--- lsof $p"; lsof -p "$p" 2>/dev/null | grep -E "PIPE|REG|CHR" | head -12; done
+                pkill -9 -f "guards/tests/" ; exit 0
+              fi
+            done
+          ) &
+          wd=$!
           failed=""
           for t in scan-bash-compat realpath-lib credclass-lib credfile-guard deadline-fallback credfile-battery cred-use-registry scan-redaction no-jq guards-selfheal publish-guard combined-hook secret-scan-lib mcp-output-guard sendmessage-guard userpromptsubmit-guard hook-deadlines glob-order credfile-diff outbound-guard deny-messages guards-switch no-service; do
             echo "== $t"
             /bin/bash "guards/tests/$t.test.sh" || failed="$failed $t"
           done
+          pkill -P "$wd" 2>/dev/null; kill "$wd" 2>/dev/null
           [ -z "$failed" ] || { echo "FAILED SUITES:$failed"; exit 1; }
 
   scan-sh-drift:
