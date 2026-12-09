@@ -110,7 +110,7 @@ Why:
 
 What it costs: a large Bash output is now scanned locally, which is slower. A
 190 KB output takes about 1.4 s on Linux with bash 5 and several seconds under
-macOS system bash 3.2 (about 10 s on a CI runner, which is the hook's own
+macOS system bash 3.2 (about 10 s on a CI runner before the scan was moved to the C locale, which is the hook's own
 deadline). See [`LIMITS.md`](LIMITS.md). Organisation policy, a fast PII tier and
 review of malicious prompts belong to the grāmatr platform, not to this plugin.
 

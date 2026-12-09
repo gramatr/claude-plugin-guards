@@ -58,6 +58,6 @@ removed with `docker image rm ghcr.io/gramatr/guards-unified:cpu`.
   are gone from this plugin.
 - Large Bash output is scanned locally. The service used to make the large-output path fast.
   About 190 KB takes roughly 1.4 s on Linux with bash 5, and much longer under macOS system
-  bash 3.2, where the hook's own 10 s deadline can be reached and the output withheld. See
+  bash 3.2 (the scan now runs in the C locale to reduce that), where the hook's own 10 s deadline can be reached and the output withheld. See
   [LIMITS.md](LIMITS.md).
 - The MCP tools are unchanged except that `guards_status()` no longer reports a service.

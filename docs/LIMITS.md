@@ -138,7 +138,7 @@ masking), which this guard complements and does not replace.
   prepended.
 - **A large Bash output is slow to scan.** A 190 KB output takes about 1.4 s on
   Linux with bash 5 and noticeably longer under macOS system bash 3.2 (about
-  10 s measured on a CI runner). The Bash hook's own deadline is 10 s, after
+  10 s measured on a CI runner before the scan was moved to the C locale; the `combined-hook` test prints the current timing). The Bash hook's own deadline is 10 s, after
   which the output is withheld, so on a slow machine a big output can be
   withheld and has to be produced again in smaller pieces. This is a trade-off
   of dropping the service; see [`TRADEOFFS.md`](TRADEOFFS.md).
