@@ -5,8 +5,8 @@
 # call proceeds as if the hook did not exist), so "the hook answered before the
 # timeout" is the property under test.
 #
-# For each hook the scanner (the guards-unified call and the vendored scan.sh)
-# is stubbed with something that hangs. The hook runs under `timeout` set to
+# For each hook the scanner (the vendored scan.sh) is stubbed with something
+# that hangs. The hook runs under `timeout` set to
 # the value in hooks.json, standing in for Claude Code's kill, and must answer
 # with its own outcome before that. NEGATIVE CONTROL: the same assertion is run
 # against the hook as it was before this change (commit $BASE, fetched from git)
@@ -14,9 +14,7 @@
 # nothing, which is the fail-open. A test that passes on both proves nothing.
 #
 # Also covered: the lib's crash handling (exit status other than 0/2), the
-# pass-through of exit 0 and 2, the `timeout`-less watchdog path, and a
-# SendMessage run against a real listener that accepts and never answers (the
-# documented degrade to the local scan, within the timeout).
+# pass-through of exit 0 and 2, and the `timeout`-less watchdog path.
 #
 # Fabricated values only. Wall time is about the longest hook timeout (the
 # control for the publish guard, 40 s): the cases run in parallel.
@@ -81,8 +79,8 @@ mkdir -p "$T/stubs"
 for s in curl realpath; do   # curl ignores -m on purpose: only the hook's own deadline can end it
   printf '#!/usr/bin/env bash\nsleep 300\n' > "$T/stubs/$s"; chmod +x "$T/stubs/$s"
 done
-# curl hangs for everything but credfile's case, which hangs on realpath instead
-# (the one external call it makes); each case gets its own PATH.
+# curl only matters to the control (the hooks as they were called the service); credfile's case hangs on
+# realpath instead (the one external call it makes); each case gets its own PATH.
 mkdir -p "$T/stubs-cred"; cp "$T/stubs/realpath" "$T/stubs-cred/realpath"
 
 hook_timeout() { jq -r --arg n "$1" '[.hooks[][].hooks[] | select(.args[0] | endswith("/" + $n))][0].timeout' "$HOOKS_JSON"; }
@@ -118,7 +116,7 @@ run_case() { # run_case NAME TREE -- in the background; results under $T/res
   (
     s0="$(date +%s.%N)"
     printf '%s' "$payload" | env "PATH=$stubs:$PATH" HOME="$T" \
-      GUARDS_ENDPOINT="http://127.0.0.1:9" GUARDS_SECRET_SCAN="$T/$tree/vendor/secret-guard-core/scan.sh" \
+      GUARDS_SECRET_SCAN="$T/$tree/vendor/secret-guard-core/scan.sh" \
       timeout "$limit" bash "$T/$tree/hooks/${SCRIPT[$name]}.sh" > "$T/res/$name.$tree.out" 2>/dev/null
     echo $? > "$T/res/$name.$tree.rc"
     s1="$(date +%s.%N)"
@@ -133,26 +131,7 @@ for n in publish credfile combined mcp sendmessage userprompt; do
   [ "$have_old" -eq 1 ] && run_case "$n" old
 done
 
-# --- meanwhile: the real-listener degrade and the lib's own behavior -----------
-python3 -I - "$T/port" <<'EOF' &
-import socket, sys, time
-s = socket.socket(); s.bind(("127.0.0.1", 0)); s.listen(8)
-open(sys.argv[1], "w").write(str(s.getsockname()[1]))
-conns = []
-while True:
-    conns.append(s.accept()[0])   # accept, read nothing, never answer
-EOF
-for _ in $(seq 50); do [ -s "$T/port" ] && break; sleep 0.1; done
-PORT="$(cat "$T/port")"
-sm_limit="$(hook_timeout sendmessage-guard.sh)"
-sm0="$(date +%s)"
-printf '%s' '{"tool_name":"SendMessage","tool_input":{"to":"x","message":"a plain sentence"}}' \
-  | env GUARDS_STATE_DIR="$T/dg-state" GUARDS_ENDPOINT="http://127.0.0.1:$PORT" timeout "$sm_limit" bash "$REPO/guards/hooks/sendmessage-guard.sh" > "$T/sm.out" 2>/dev/null
-sm_rc=$?; sm_secs=$(( $(date +%s) - sm0 ))
-check "sendmessage vs unresponsive service: exits 0 in time (rc=$sm_rc, ${sm_secs}s of ${sm_limit}s)" test "$sm_rc" -eq 0 -a "$sm_secs" -lt "$sm_limit"
-check "sendmessage vs unresponsive service: degrades to the local scan, allow + note" \
-  jq -e '.hookSpecificOutput.permissionDecision == "allow" and (.hookSpecificOutput.additionalContext | test("unreachable|could not be reached|did not answer|answered with an error"))' "$T/sm.out"
-
+# --- meanwhile: the lib's own behavior -----------------------------------------
 # Lib: pass-through of 0 and 2, crash outcome per kind, expiry without `timeout`.
 LIB="$REPO/guards/hooks/deadline-lib.sh"
 mklib_hook() { # mklib_hook KIND SECS BODY -> path

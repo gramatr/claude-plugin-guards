@@ -12,7 +12,7 @@
 # token or AWS key id, a private-key header, a value from the session's own
 # environment, an Authorization or X-Api-Key value, -u user:pw, URL userinfo,
 # password= in a body): the parser flags the candidates by flag name, and the
-# secret scanner (the guards-unified service, else the local scan.sh) confirms
+# secret scanner (the local scan.sh) confirms
 # and locates them. Sure things deny in every mode; ambiguous ones ask where a
 # person can answer and deny elsewhere, the same rule as publish-guard. A deny
 # shows the scanner-redacted line and teaches the safe forms; it never prints
@@ -284,14 +284,14 @@ literal_scan() {
   in="$w/in.txt"
   printf '%s\n' "$CMD_CLEAN" > "$in"
   SS_WORK="$w"
-  export SS_LOCAL_TIMEOUT="${SS_LOCAL_TIMEOUT:-4}" SS_ENV_TIMEOUT="${SS_ENV_TIMEOUT:-2}"
+  export SS_LOCAL_TIMEOUT="${SS_LOCAL_TIMEOUT:-4}"
   # shellcheck source=guards/hooks/secret-scan-lib.sh
   . "$HOOK_DIR/secret-scan-lib.sh"
   if ! secret_scan "$in"; then
     if [ "${SS_TIMED_OUT:-0}" = 1 ]; then
       LIT_MSG="Blocked by guards outbound-guard: the local secret scan did not finish in time, so the text of this command, which names $cname, cannot be checked for a credential before it is sent. Fail-closed: sent text cannot be recalled. Fix: retry; if the text is very large, send a shorter one. $OVERRIDE"
     else
-      LIT_MSG="Blocked by guards outbound-guard: no secret scanner could run (the guards-unified service is unreachable and the local scanner at $SECRET_SCAN is missing or failed), so the text of this command, which names $cname, cannot be checked for a credential before it is sent. Fix: start the service (docker compose up -d in the plugin's docker directory) or install gitleaks and jq. $OVERRIDE"
+      LIT_MSG="Blocked by guards outbound-guard: no secret scanner could run (the local scanner at $SECRET_SCAN is missing or failed), so the text of this command, which names $cname, cannot be checked for a credential before it is sent. Fix: reinstall the plugin and make sure jq is installed. $OVERRIDE"
     fi
     LIT_KIND=deny
     rm -rf "$w"

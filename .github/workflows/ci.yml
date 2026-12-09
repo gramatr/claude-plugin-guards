@@ -52,11 +52,8 @@ jobs:
         # Fabricated values only.
         run: bash guards/tests/mcp-output-guard.test.sh
       - name: Bash output hook tests (hot path)
-        # Stub service with a slow model scan: proves secrets never wait on it.
+        # The local scan on the hot path: fabricated values, no service.
         run: bash guards/tests/combined-hook.test.sh
-      - name: fast secret-scan path tests
-        # Stub service; proves the fast path is used and every failure falls back.
-        run: bash guards/tests/fast-secret-scan.test.sh
       - name: no-jq tests (every hook with jq hidden from PATH)
         # Fabricated values only; payloads are built with jq, then the hooks run without it.
         run: bash guards/tests/no-jq.test.sh
@@ -82,7 +79,7 @@ jobs:
           bash guards/tests/cred-use-registry.test.sh
           bash guards/tests/credfile-battery.test.sh
       - name: outbound-guard tests
-        # A throwaway HOME with fabricated credential files, a stub service.
+        # A throwaway HOME with fabricated credential files.
         run: bash guards/tests/outbound-guard.test.sh
       - name: temporary off switch tests
         # The flag, its expiry, every registered hook honouring it, the launcher, and the agent refusal.
@@ -118,20 +115,16 @@ jobs:
           sudo apt-get install -y httpie || echo "httpie not installed; its cases will be skipped"
           bash guards/tests/outbound-safeforms.test.sh
       - name: sendmessage-guard tests
-        # Stub service and stub scan.sh; fabricated values only.
+        # The real scan.sh behind a counting wrapper; fabricated values only.
         run: bash guards/tests/sendmessage-guard.test.sh
       - name: userpromptsubmit-guard tests
-        # Stub service; advisory hook must never block.
+        # The real scan.sh; the advisory hook must never block.
         run: bash guards/tests/userpromptsubmit-guard.test.sh
-      - name: degrade-lib tests (shared degraded-service state)
-        # Real curl against loopback stubs and a closed port; state in a temp dir; fabricated values only.
-        run: bash guards/tests/degrade-lib.test.sh
-      - name: degrade-note tests (once-per-session note about a degraded service)
-        # Stub service and fake curl; state in a temp dir; fabricated values only.
-        run: bash guards/tests/degrade-note.test.sh
-      - name: degrade-breaker tests (no connection to a blackholed service inside the window)
-        # Fake curl on PATH counting connections; state in a temp dir; fabricated values only.
-        run: bash guards/tests/degrade-breaker.test.sh
+      - name: no-service tests (every hook scans locally and opens no connection)
+        # A loopback listener and curl/wget/nc stubs record any connection; fabricated values only.
+        run: |
+          bash guards/tests/no-service.test.sh
+          bash guards/tests/secret-scan-lib.test.sh
       - name: guards-selfheal tests
         # Stub docker/curl/git/timeout/sleep on PATH; no container or network.
         run: bash guards/tests/guards-selfheal.test.sh
@@ -142,12 +135,12 @@ jobs:
         with:
           python-version: "3.12"
       - name: MCP scan tool tests
-        # HTTP client stubbed; needs the packages the server imports.
+        # Runs the bundled scanner; needs the package the server imports.
         run: |
-          python -m pip install "mcp>=2" httpx
+          python -m pip install "mcp>=2"
           python guards/tests/mcp-server.test.py
       - name: MCP agent tools and prompts tests
-        # Real publish-guard and scan.sh on fabricated values in temp repos; HTTP stubbed or closed.
+        # Real publish-guard and scan.sh on fabricated values in temp repos; no network.
         run: python -W ignore guards/tests/mcp-tools.test.py
 
   outbound-parse:
@@ -194,7 +187,7 @@ jobs:
         run: |
           /bin/bash --version | head -1
           failed=""
-          for t in scan-bash-compat realpath-lib credclass-lib credfile-guard deadline-fallback credfile-battery cred-use-registry scan-redaction no-jq guards-selfheal publish-guard combined-hook fast-secret-scan mcp-output-guard sendmessage-guard userpromptsubmit-guard hook-deadlines glob-order credfile-diff outbound-guard deny-messages guards-switch degrade-lib degrade-note degrade-breaker; do
+          for t in scan-bash-compat realpath-lib credclass-lib credfile-guard deadline-fallback credfile-battery cred-use-registry scan-redaction no-jq guards-selfheal publish-guard combined-hook secret-scan-lib mcp-output-guard sendmessage-guard userpromptsubmit-guard hook-deadlines glob-order credfile-diff outbound-guard deny-messages guards-switch no-service; do
             echo "== $t"
             /bin/bash "guards/tests/$t.test.sh" || failed="$failed $t"
           done

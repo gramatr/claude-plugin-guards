@@ -17,12 +17,9 @@
 # --input, `cat FILE`, gist files) -- otherwise `--body-file x.md` would
 # be a trivial bypass. For GitHub MCP write tools the whole tool_input.
 #
-# HOW: the secret-only scan in secret-scan-lib.sh: the guards-unified
-# service's secret-only route first (the PII and injection models are not
-# involved), then the vendored scan.sh for the passes that need this
-# process's environment. If the service is down, slow or too old, the full
-# local scan.sh runs (gitleaks, the private-key pass and the context-aware
-# pass), so a publish check never depends on the service being up.
+# HOW: the local scan in secret-scan-lib.sh: the vendored scan.sh (gitleaks,
+# the private-key pass, the context-aware pass and the values in this
+# process's environment), on this machine, with no service.
 #
 # ON A FINDING: DENY (never silently redact: a mangled post still
 # publishes and hides the mistake). The message names the rule IDs and says
@@ -71,8 +68,8 @@ set -uo pipefail
 # a hook outlives it. Re-runs this script bounded; see deadline-lib.sh.
 # shellcheck source=guards/hooks/deadline-lib.sh
 . "$(dirname "${BASH_SOURCE[0]}")/deadline-lib.sh" && guards_deadline deny 25
-# Local scan budgets inside that deadline (secret-scan-lib.sh).
-export SS_LOCAL_TIMEOUT="${SS_LOCAL_TIMEOUT:-15}" SS_ENV_TIMEOUT="${SS_ENV_TIMEOUT:-4}"
+# Local scan budget inside that deadline (secret-scan-lib.sh).
+export SS_LOCAL_TIMEOUT="${SS_LOCAL_TIMEOUT:-15}"
 
 [ "${GUARDS_ALLOW_PUBLISH_SECRETS:-0}" = "1" ] && exit 0
 
@@ -413,10 +410,8 @@ fi
 
 [ -s "$SCAN_INPUT" ] || exit 0
 
-# Secrets only, fast: the warm service's secret-only route plus the local-
-# environment passes, falling back to the full local scan.sh if the service is
-# unavailable (see secret-scan-lib.sh). If NO scanner can run, we cannot vouch
-# for the text, so deny: a publish cannot be un-done.
+# The local scan.sh (see secret-scan-lib.sh). If NO scanner can run, we cannot
+# vouch for the text, so deny: a publish cannot be un-done.
 SS_WORK="$WORK"
 # shellcheck source=guards/hooks/secret-scan-lib.sh
 . "$SCRIPT_DIR/secret-scan-lib.sh"
@@ -424,7 +419,7 @@ if ! secret_scan "$SCAN_INPUT"; then
   if [ "$SS_TIMED_OUT" = 1 ]; then
     deny "Blocked by guards publish-guard: the local secret scan did not finish in time, so ${LABEL} cannot be checked for credentials before it is published. Fail-closed: a publish cannot be un-done. Fix: retry; if the text is very large, publish a shorter one. Long lines and long unbroken runs (base64, hashes, bundles) are no longer slow, so the likely causes are a very large input, thousands of matches in one text (each is redacted one at a time), or a loaded machine. Split the text, or commit the large generated part separately. The guards:synthetic marker is for fake fixture lines, not a way past a size limit."
   fi
-  deny "Blocked by guards publish-guard: no secret scanner could run (the guards-unified service is unreachable and the local scanner at $SECRET_SCAN is missing or failed), so ${LABEL} cannot be checked for credentials before it is published. Fail-closed: a publish cannot be un-done. Fix: reinstall the plugin, or the user can set GUARDS_ALLOW_PUBLISH_SECRETS=1 to bypass."
+  deny "Blocked by guards publish-guard: no secret scanner could run (the local scanner at $SECRET_SCAN is missing or failed), so ${LABEL} cannot be checked for credentials before it is published. Fail-closed: a publish cannot be un-done. Fix: reinstall the plugin, or the user can set GUARDS_ALLOW_PUBLISH_SECRETS=1 to bypass."
 fi
 
 RULES="$(printf '%s' "$SS_RULES" | tr ' ' ',')"
@@ -609,7 +604,7 @@ $(explain)"
 fi
 
 NOTE=""
-if [ "$SS_SOURCE" = "local" ] && grep -q 'gitleaks not found' "$WORK/ss.err" 2>/dev/null; then
+if grep -q 'gitleaks not found' "$WORK/ss.err" 2>/dev/null; then
   NOTE="publish-guard: gitleaks is not installed, so only the built-in private-key and context checks ran on ${LABEL}. Vendor-token formats were not checked."
 fi
 if [ "$HAVE_JQ" -eq 0 ]; then

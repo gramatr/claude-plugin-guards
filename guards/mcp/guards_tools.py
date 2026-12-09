@@ -12,8 +12,8 @@ guard. The overrides (GUARDS_ALLOW_PUBLISH_SECRETS, GUARDS_ALLOW_CRED_READ,
 ...) belong to the person who starts Claude Code; `guards_status` only
 REPORTS when one is set.
 
-Pure functions apart from the subprocess/file/HTTP calls they name, so the
-tests exercise them directly with temp files and a stubbed `httpx`.
+Pure functions apart from the subprocess/file calls they name, so the
+tests exercise them directly with temp files.
 """
 
 import functools
@@ -28,8 +28,6 @@ import subprocess
 import tempfile
 import time
 from datetime import datetime, timezone
-
-import httpx
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 PLUGIN_ROOT = os.path.dirname(HERE)  # the `guards/` directory
@@ -299,7 +297,7 @@ def explain_block(message: str) -> dict:
             steps = [
                 "Split the text, or commit the large generated part separately; publish a shorter text.",
                 "guards:synthetic is for fake fixture lines, not a way past a size limit.",
-                "Run guards_status to see whether the service is down.",
+                "Run guards_status to see whether the machine is missing anything the scan needs.",
             ]
         elif "no secret scanner could run" in low:
             diag = (
@@ -307,7 +305,7 @@ def explain_block(message: str) -> dict:
                 "(this is not a finding)."
             )
             steps = [
-                "Run guards_status: it shows whether the service, jq and the vendored scanner are available.",
+                "Run guards_status: it shows whether jq, gitleaks and the vendored scanner are available.",
                 "Tell the user to repair the install; do not work around it.",
             ]
         else:
@@ -550,90 +548,6 @@ def _switch_state() -> dict:
     }
 
 
-_AXIS_NAMES = ("secret", "pii", "injection")
-_AXIS_STATES = ("ok", "unavailable")
-
-
-def _service_axes(about: object) -> dict | None:
-    """The `axes` field of the service's /about (guards-unified after 0.2.18), reduced to a state, whether it is
-    required and a stable reason code. None for a server that does not send it (older), or sends something
-    else: then nothing is known about the axes and the caller behaves as it always did."""
-    axes = about.get("axes") if isinstance(about, dict) else None
-    if not isinstance(axes, dict):
-        return None
-    out = {}
-    for name in _AXIS_NAMES:
-        entry = axes.get(name)
-        if not isinstance(entry, dict) or entry.get("state") not in _AXIS_STATES:
-            continue
-        code = entry.get("reason_code")
-        out[name] = {
-            "state": entry["state"],
-            "required": entry.get("required") is True,
-            "reason_code": code
-            if isinstance(code, str) and re.fullmatch(r"[A-Z][A-Z0-9_]{0,39}", code)
-            else None,
-        }
-    return out or None
-
-
-def _djb2(text: str) -> int:
-    """The number hooks/degrade-lib.sh (dg_hash) files an address under."""
-    h = 5381
-    for b in text.encode("utf-8", "replace"):
-        h = (h * 33 + b) & 0xFFFFFFFF
-    return h
-
-
-def _degradation_state(endpoint: str) -> dict:
-    """What the hooks recorded about the service (hooks/degrade-lib.sh). Read-only, and value-free: a
-    mode, a count and an age, never a host name or any scanned text."""
-    state_dir = os.environ.get("GUARDS_STATE_DIR") or os.path.join(
-        os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"),
-        "gramatr-guards",
-    )
-    out: dict = {"service_failure": None, "session_modes": {}, "last_change": None}
-    now = int(time.time())
-    try:
-        with open(
-            os.path.join(state_dir, "service", str(_djb2(endpoint))), encoding="utf-8"
-        ) as f:
-            parts = f.readline().split()
-        out["service_failure"] = {
-            "seconds_ago": max(0, now - int(parts[0])),
-            "count": int(parts[1]),
-            "reason": re.sub(r"[^A-Za-z0-9_]", "", parts[2])[:16]
-            if len(parts) > 2
-            else "",
-        }
-    except (OSError, ValueError, IndexError):
-        pass
-    try:
-        names = sorted(os.listdir(os.path.join(state_dir, "mode")))[:200]
-    except OSError:
-        names = []
-    newest = None
-    for name in names:
-        try:
-            with open(os.path.join(state_dir, "mode", name), encoding="utf-8") as f:
-                parts = f.readline().split()
-            mode = parts[0]
-            when = int(parts[1])
-        except (OSError, ValueError, IndexError):
-            continue
-        if (
-            not re.fullmatch(r"full|down|slow|error|axis:[a-z+]+", mode)
-            or now - when > 2 * 86400
-        ):
-            continue
-        out["session_modes"][mode] = out["session_modes"].get(mode, 0) + 1
-        if newest is None or when > newest[1]:
-            newest = (mode, when)
-    if newest:
-        out["last_change"] = {"mode": newest[0], "seconds_ago": max(0, now - newest[1])}
-    return out
-
-
 def _plugin_version() -> str:
     for p in (
         os.path.join(PLUGIN_ROOT, "VERSION"),
@@ -674,30 +588,7 @@ def _registered_hooks() -> list[dict]:
 @_tool
 def guards_status() -> dict:
     """Which guards are active here, their versions, and anything degraded. Read-only."""
-    endpoint = os.environ.get("GUARDS_ENDPOINT", "http://127.0.0.1:8700")
-    service: dict = {"endpoint": endpoint, "up": False}
-    try:
-        r = httpx.get(f"{endpoint}/about", timeout=3.0)
-        service["up"] = 200 <= r.status_code < 300
-        service["http_status"] = r.status_code
-        if service["up"]:
-            try:
-                j = r.json()
-                v = (
-                    j.get("version") or j.get("service_version") or j.get("app_version")
-                    if isinstance(j, dict)
-                    else None
-                )
-                service["version"] = str(v)[:32] if v is not None else "unknown"
-                axes = _service_axes(j)
-                if axes:
-                    service["axes"] = axes
-            except ValueError:
-                service["version"] = "unknown"
-    except (httpx.HTTPError, httpx.InvalidURL, OSError) as e:
-        service["error"] = type(e).__name__
     hooks = _registered_hooks()
-    degradation = _degradation_state(endpoint)
     degraded = []
     if not shutil.which("jq"):
         degraded.append(
@@ -710,23 +601,6 @@ def guards_status() -> dict:
         degraded.append(
             "gitleaks is missing: only the built-in private-key and context passes run locally; vendor token formats are not checked"
         )
-    if not service["up"]:
-        degraded.append(
-            "the guards-unified service does not answer: secrets fall back to the local scanner; PII and injection findings are unavailable"
-        )
-    for name, axis in sorted((service.get("axes") or {}).items()):
-        if axis["state"] == "unavailable":
-            degraded.append(
-                f"the service started without its {name} axis ({axis['reason_code'] or 'unavailable'}): "
-                "every scan reports it as verdict error, so it is not being checked; "
-                "secrets and the other axis still run. The cause (a missing Hugging Face token, the Hub) "
-                "is on the service side, and the service has to be restarted once it is fixed"
-            )
-    for mode in sorted(degradation["session_modes"]):
-        if mode.startswith("axis:"):
-            degraded.append(
-                f"the service answers but a session was told its {mode[5:].replace('+', ' and ')} check is not working (see degradation)"
-            )
     if not hooks:
         degraded.append(
             "hooks/hooks.json could not be read: cannot list the registered hooks"
@@ -749,8 +623,6 @@ def guards_status() -> dict:
         )
     return {
         "plugin_version": _plugin_version(),
-        "service": service,
-        "degradation": degradation,
         "switch": switch,
         "hooks": hooks,
         "permission_mode_rules": _PERMISSION_RULES,

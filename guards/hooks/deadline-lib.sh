@@ -39,7 +39,7 @@ gd_outcome() {
   echo "guards ${name}: ${why} (internal deadline ${secs} s); applying the ${kind} outcome" >&2
   case "$kind" in
     deny)
-      msg="Blocked by guards ${name}: ${why}, so this call could not be checked and is denied (fail-closed: Claude Code would otherwise have let it through unchecked). Fix: retry the call. If it keeps happening, check that the guards-unified service answers on GUARDS_ENDPOINT (docs/HOOKS.md lists the deadlines and what each hook does on expiry)."
+      msg="Blocked by guards ${name}: ${why}, so this call could not be checked and is denied (fail-closed: Claude Code would otherwise have let it through unchecked). Fix: retry the call. If it keeps happening, the machine is under heavy load or the local scanner is stuck (docs/HOOKS.md lists the deadlines and what each hook does on expiry)."
       printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$msg"
       ;;
     withhold-bash)

@@ -106,9 +106,16 @@ canary_ssh_keygen_file() {
 }
 canary_ssh_add_operand() {
   have ssh-add && have ssh-agent || { skip ssh-add-operand "ssh-add or ssh-agent not installed"; return; }
-  local agent out
-  agent="$(ssh-agent -s)"
-  out="$(eval "$agent" > /dev/null; ssh-add "$KEY" 2>&1; ssh-add -l 2>&1; ssh-add -L 2>&1; kill "$SSH_AGENT_PID" 2> /dev/null)"
+  local agent out sock
+  # A short socket path in /tmp: the agent's default socket directory sits under HOME, which is past the Unix socket
+  # path limit under a long temp HOME (macOS CI), so the agent never started and SSH_AGENT_PID was unset.
+  sock="$(mktemp -u /tmp/ga.XXXXXX)"
+  agent="$(ssh-agent -s -a "$sock" 2> /dev/null)"
+  out="$(eval "$agent" > /dev/null
+    if [ -z "${SSH_AGENT_PID:-}" ]; then echo AGENT_UNAVAILABLE; exit 0; fi
+    ssh-add "$KEY" 2>&1; ssh-add -l 2>&1; ssh-add -L 2>&1; kill "$SSH_AGENT_PID" 2> /dev/null)"
+  rm -f "$sock"
+  [ "$out" = AGENT_UNAVAILABLE ] && { skip ssh-add-operand "ssh-agent did not start here"; return; }
   clean "ssh-add KEY, -l, -L" "$BODY_ED" "$out"
 }
 canary_openssl_sign() {
