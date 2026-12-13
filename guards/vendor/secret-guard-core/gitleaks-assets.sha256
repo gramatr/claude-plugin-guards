@@ -6,7 +6,7 @@
 # download against, and a CI check keeps the copy equal to this file.
 # Change the recipe, the Go image, a module version or the gitleaks commit: regenerate this file in
 # the same change (build, then copy gitleaks-patched_<ver>_binary-sha256.txt over the lines below).
-1507624a3ad21d76a6690f8d5d65c45f41fe9a99b9fc53468d1b0886ab55fe04  darwin_x64
-d12a9ad4db5dbeccd215414468064b340d75bec25d5709faf4d46c7a8f113589  darwin_arm64
-9851fcdc840f5581b104002141c0ec7f62a57c20102eb3854f034b6fc5e37c63  linux_x64
-cd04a4312653f6564d85b9ed72d058ad725f54679c27a317ef0add95646e77cd  linux_arm64
+ed6cec8d9faa32b418b8ae5c2b5f6254ed694a866c81cd3c07081c44794af4e0  darwin_x64
+720ead4cc33d2512c191a960ef7fa7ad74cf400a4b42bcbb199b12a17a55c58f  darwin_arm64
+03f216a4b008c4ce16c9f5ae32aa0922474993e88dd8bb62c60e51fa2cb6d003  linux_x64
+e2084d61f5d3dfb1fcc243e6e16d4f61510df8729fbd1a408fe9cc2da0155a13  linux_arm64
